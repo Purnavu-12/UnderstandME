@@ -170,6 +170,7 @@ export function EpubReader({
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateViewElement | null>(null);
   const loadedDocsRef = useRef<Map<number, Document>>(new Map());
+  const observersRef = useRef<ResizeObserver[]>([]);
   const activeDocRef = useRef<Document | null>(null);
   const sectionCount = doc.pageCount ?? Math.max(1, doc.toc.length);
 
@@ -355,6 +356,14 @@ export function EpubReader({
           chapterDoc.addEventListener('click', handleChapterClick);
           chapterDoc.defaultView?.addEventListener('resize', scheduleRepaint);
 
+          if (typeof ResizeObserver !== 'undefined') {
+            const chapterObserver = new ResizeObserver(() => {
+              scheduleRepaint();
+            });
+            chapterObserver.observe(chapterDoc.body);
+            observersRef.current.push(chapterObserver);
+          }
+
           scheduleRepaint();
         };
 
@@ -401,6 +410,10 @@ export function EpubReader({
 
     return () => {
       disposed = true;
+      for (const observer of observersRef.current) {
+        observer.disconnect();
+      }
+      observersRef.current = [];
       loadedDocsRef.current.clear();
       activeDocRef.current = null;
       if (mountedView) {

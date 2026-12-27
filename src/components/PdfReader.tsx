@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -116,6 +117,8 @@ export function PdfReader({
 
   const [theme, setTheme] = useState<ReadingTheme>(loadTheme);
   const [zoom, setZoom] = useState<ZoomMode>(loadZoom);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const zoomMenuRef = useRef<HTMLDivElement>(null);
   const [showSidebar, setShowSidebar] = useState(doc.toc.length > 0);
   const [sidebarTab, setSidebarTab] = useState<'toc' | 'highlights'>(
     doc.toc.length > 0 ? 'toc' : 'highlights',
@@ -211,6 +214,24 @@ export function PdfReader({
   useEffect(() => {
     setPageInput(String(pageNumber));
   }, [pageNumber]);
+
+  useEffect(() => {
+    if (!zoomMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (zoomMenuRef.current && !zoomMenuRef.current.contains(e.target as Node)) {
+        setZoomMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomMenuOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [zoomMenuOpen]);
 
   useEffect(() => {
     const el = viewportHostRef.current;
@@ -549,22 +570,47 @@ export function PdfReader({
               </button>
             </div>
 
-            {/* Clean single-caret native zoom select */}
-            <select
-              aria-label="Zoom level"
-              value={String(zoom)}
-              onChange={(e) => {
-                const raw = e.target.value;
-                setZoom(raw === 'fit' ? 'fit' : (Number(raw) as ZoomMode));
-              }}
-              className="reader-btn hidden h-8 min-w-[104px] whitespace-nowrap rounded-lg border bg-transparent px-2.5 text-xs font-medium focus:outline-none sm:block"
-            >
-              {ZOOM_PRESETS.map((preset) => (
-                <option key={String(preset.value)} value={String(preset.value)}>
-                  {preset.label}
-                </option>
-              ))}
-            </select>
+            {/* Crisp single-line zoom menu (avoids native Chromium select caret wrap) */}
+            <div ref={zoomMenuRef} className="relative hidden sm:block">
+              <button
+                type="button"
+                aria-label="Zoom level"
+                aria-haspopup="menu"
+                aria-expanded={zoomMenuOpen}
+                onClick={() => setZoomMenuOpen((prev) => !prev)}
+                className="reader-btn inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition-colors"
+              >
+                <span>{ZOOM_PRESETS.find((p) => p.value === zoom)?.label ?? '100%'}</span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-65" />
+              </button>
+              {zoomMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Zoom options"
+                  className="reader-drawer absolute right-0 top-full z-40 mt-1.5 min-w-[120px] overflow-hidden rounded-lg border p-1 shadow-lg"
+                >
+                  {ZOOM_PRESETS.map((preset) => (
+                    <button
+                      key={String(preset.value)}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={zoom === preset.value}
+                      onClick={() => {
+                        setZoom(preset.value);
+                        setZoomMenuOpen(false);
+                      }}
+                      className={`block w-full whitespace-nowrap rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        zoom === preset.value
+                          ? 'bg-[var(--color-accent)] font-semibold text-stone-950'
+                          : 'hover:bg-black/5'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <a
               href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
