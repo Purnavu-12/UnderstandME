@@ -1,30 +1,32 @@
-@import url('https://fonts.googleapis.com/css2?family=Special+Elite&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Special Elite", ui-sans-serif, system-ui, sans-serif;
-  --color-primary-text: #333333;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-paper: #faf9f6;
+  --color-surface: #ffffff;
+  --color-ink: #1f1f1b;
+  --color-muted: #5c5b52;
+  --color-border: #e4e1d8;
+  --color-accent: #fae125;
 }
 
-body {
-  background-color: #FFFFFF;
+@layer base {
+  html,
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
 }
 
-@keyframes blink-cursor {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
-}
-
-.animate-blink-cursor {
-  animation: blink-cursor 1.06s steps(1) infinite;
-}
-
-/* Disable native selection styling */
 ::selection {
-  background-color: black;
-  color: white;
+  background-color: var(--color-accent);
+  color: var(--color-ink);
 }
+
 ::-moz-selection {
-  background-color: black;
-  color: white;
+  background-color: var(--color-accent);
+  color: var(--color-ink);
 }

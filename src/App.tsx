@@ -1,536 +1,196 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { Loader2, MoreHorizontal, ArrowLeft, Search, X } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { type ReactNode, useEffect, useState } from 'react';
+import { AlertTriangle, BookOpen, Database, FileText, HardDrive, Sparkles } from 'lucide-react';
 
-declare global {
-  interface Window {
-    aistudio?: {
-      openSelectKey?: () => Promise<boolean | void>;
-    };
-  }
+interface HealthResponse {
+  ok: boolean;
+  aiConfigured: boolean;
+  storageReady: boolean;
+  dbReady: boolean;
+  nodeVersion: string;
+  models: {
+    text: string;
+    image: string;
+  };
 }
-
-interface Rect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-type UIState = 'IDLE' | 'GENERATING' | 'DONE';
-
-const CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+';
-
-const ScrambleParagraph = ({ text, isSearching }: { text: string, isSearching: boolean, key?: any }) => {
-  const [displayText, setDisplayText] = useState(text);
-
-  useEffect(() => {
-    let interval: ReturnType<typeof setInterval>;
-    if (isSearching) {
-      interval = setInterval(() => {
-        setDisplayText(prev => {
-          let scrambled = '';
-          const chars = prev.length > 0 ? prev : text;
-          for (let i = 0; i < chars.length; i++) {
-             if (chars[i] === ' ') scrambled += ' ';
-             else scrambled += CHARACTERS[Math.floor(Math.random() * CHARACTERS.length)];
-          }
-          return scrambled;
-        });
-      }, 50);
-    } else {
-      let frame = 0;
-      const step = Math.max(1, Math.floor(text.length / 20));
-      interval = setInterval(() => {
-        setDisplayText(() => {
-          let next = '';
-          for (let i = 0; i < text.length; i++) {
-            if (i < frame) {
-              next += text[i];
-            } else {
-              next += text[i] === ' ' ? ' ' : CHARACTERS[Math.floor(Math.random() * CHARACTERS.length)];
-            }
-          }
-          return next;
-        });
-        frame += step;
-        if (frame > text.length) {
-          clearInterval(interval);
-          setDisplayText(text);
-        }
-      }, 30);
-    }
-    return () => clearInterval(interval);
-  }, [isSearching, text]);
-
-  return <p className="text-justify mb-8">{displayText}</p>;
-};
-
-const PixelArtLoader = () => {
-  const COLS = 7;
-  const ROWS = 9;
-  
-  const [pixels, setPixels] = useState(() => Array.from({length: ROWS * COLS}, (_, i) => ({
-    r: Math.floor(i / COLS),
-    c: i % COLS,
-    active: false,
-    color: '#000',
-    char: ''
-  })));
-
-  useEffect(() => {
-    const update = () => {
-      setPixels(prev => prev.map(p => {
-        const dx = p.c - COLS / 2;
-        const dy = p.r - ROWS / 2;
-        // make an irregular shape
-        const isActive = Math.random() > 0.1 && (dx*dx*1.8 + dy*dy < 14);
-        if (isActive) {
-          const isWhite = Math.random() < 0.25 && p.c <= COLS / 2; // mostly white on the left side
-          const shades = ['#4a4a4a', '#5c5c5c', '#6d6d6d', '#7e7e7e', '#8f8f8f', '#a1a1a1'];
-          return {
-            ...p,
-            active: true,
-            color: isWhite ? '#ffffff' : shades[Math.floor(Math.random() * shades.length)],
-            char: isWhite ? Math.floor(Math.random() * 10).toString() : ''
-          };
-        } else {
-          return { ...p, active: false };
-        }
-      }));
-    };
-    
-    update();
-    const interval = setInterval(update, 150); // flickering effect
-    return () => clearInterval(interval);
-  }, []);
-
-  return (
-    <motion.div 
-      initial={{ opacity: 0, scale: 0.95 }}
-      animate={{ opacity: 1, scale: 1 }}
-      exit={{ opacity: 0, scale: 0.95 }}
-      className="flex pointer-events-none"
-    >
-      <div 
-        className="grid gap-[1px]" 
-        style={{ gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))`, width: '70px', height: '90px' }}
-      >
-        {pixels.map((p, i) => (
-          <div 
-            key={i} 
-            className="flex items-center justify-center text-[10px] font-mono leading-none font-bold overflow-hidden"
-            style={{
-              backgroundColor: p.active ? p.color : 'transparent',
-              color: p.color === '#ffffff' ? '#000000' : 'transparent',
-            }}
-          >
-            {p.char}
-          </div>
-        ))}
-      </div>
-    </motion.div>
-  );
-};
 
 export default function App() {
-  const [rects, setRects] = useState<Rect[]>([]);
-  const [uiState, setUiState] = useState<UIState>('IDLE');
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [explanation, setExplanation] = useState<string | null>(null);
-  const [mousePos, setMousePos] = useState({ x: -1000, y: -1000 });
-  const [isMouseDown, setIsMouseDown] = useState(false);
-  const [selectionText, setSelectionText] = useState('');
-  const [headerText, setHeaderText] = useState('');
-  const [isTyping, setIsTyping] = useState(true);
-  const autoTypeActive = useRef(true);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [isSearching, setIsSearching] = useState(false);
-  const [articleParagraphs, setArticleParagraphs] = useState<string[]>([]);
-  const [showWelcome, setShowWelcome] = useState(true);
-  const [hasLinkedKey, setHasLinkedKey] = useState(false);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
-  const handleEnterClick = async () => {
-    if (!hasLinkedKey) {
-      if (window.aistudio && window.aistudio.openSelectKey) {
-        const success = await window.aistudio.openSelectKey();
-        if (success !== false) {
-          setHasLinkedKey(true);
-          setShowWelcome(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/health', { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`Health check failed with HTTP ${res.status}`);
         }
-        return;
-      } else {
-        console.warn("AI Studio native context not found.");
-      }
-    }
-    setShowWelcome(false);
-  };
+        return (await res.json()) as HealthResponse;
+      })
+      .then((data) => {
+        setHealth(data);
+        setHealthError(null);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setHealthError(err instanceof Error ? err.message : 'Unable to reach server health check.');
+      });
 
-  const uiStateRef = useRef(uiState);
-  uiStateRef.current = uiState;
-
-  const rectsRef = useRef(rects);
-  rectsRef.current = rects;
-
-  const isMouseDownRef = useRef(isMouseDown);
-  isMouseDownRef.current = isMouseDown;
-
-  const selectionTextRef = useRef(selectionText);
-  selectionTextRef.current = selectionText;
-
-  useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (showWelcome) return;
-      if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'TEXTAREA'
-      ) {
-        return;
-      }
-      if (e.key === 'Backspace') {
-        e.preventDefault();
-        textAreaRef.current?.focus();
-        setHeaderText((prev) => {
-          autoTypeActive.current = false;
-          setIsTyping(false);
-          return prev.slice(0, -1);
-        });
-      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        textAreaRef.current?.focus();
-        setHeaderText((prev) => {
-          autoTypeActive.current = false;
-          setIsTyping(false);
-          return prev + e.key;
-        });
-      }
-    };
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [showWelcome]);
-
-  useEffect(() => {
-    if (showWelcome) return;
-
-    let timeout: NodeJS.Timeout;
-    const textToType = 'Type something here';
-    let currentIndex = 0;
-
-    const typeNextChar = () => {
-      if (!autoTypeActive.current) {
-        setIsTyping(false);
-        return;
-      }
-      if (currentIndex < textToType.length) {
-        setHeaderText(textToType.substring(0, currentIndex + 1));
-        currentIndex++;
-        const delay = Math.random() * 120 + 30; // irregular delay
-        timeout = setTimeout(typeNextChar, delay);
-      } else {
-        setIsTyping(false);
-      }
-    };
-
-    timeout = setTimeout(typeNextChar, 500);
-    return () => clearTimeout(timeout);
-  }, [showWelcome]);
-
-  useEffect(() => {
-    const handleSelectionChange = () => {
-      // Don't clear selection UI while generating
-      if (uiStateRef.current === 'GENERATING') {
-        return;
-      }
-      const selection = window.getSelection();
-      if (!selection || selection.isCollapsed) {
-        setRects([]);
-        setSelectionText('');
-        if (uiStateRef.current !== 'IDLE') {
-          setUiState('IDLE');
-          setImageUrl(null);
-          setExplanation(null);
-        }
-        return;
-      }
-
-      const range = selection.getRangeAt(0);
-      const domRects = Array.from(range.getClientRects());
-      setRects(domRects.map((r) => ({
-        left: r.left,
-        top: r.top,
-        width: r.width,
-        height: r.height,
-      })));
-      setSelectionText(selection.toString());
-    };
-
-    const handleMouseDown = (e: MouseEvent) => {
-      setIsMouseDown(true);
-    };
-
-    const handleMouseUp = () => {
-      setIsMouseDown(false);
-    };
-
-    const handleMouseMove = (e: MouseEvent) => {
-      setMousePos({ x: e.clientX, y: e.clientY });
-    };
-
-    document.addEventListener('selectionchange', handleSelectionChange);
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('mouseup', handleMouseUp);
-    document.addEventListener('mousemove', handleMouseMove);
-
-    return () => {
-      document.removeEventListener('selectionchange', handleSelectionChange);
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.removeEventListener('mousemove', handleMouseMove);
-    };
+    return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    if (rects.length > 0 && selectionText.trim().length > 0) {
-      // Debounce the trigger by 400ms to allow drag selection to finish or pause
-      const timeoutId = setTimeout(() => {
-        if (uiStateRef.current === 'IDLE') {
-          setUiState('GENERATING');
-          
-          fetch('/api/generate-image', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: selectionText })
-          })
-          .then(r => r.json())
-          .then(data => {
-            if (data.imageUrl && uiStateRef.current === 'GENERATING') {
-              setImageUrl(data.imageUrl);
-              setExplanation(data.explanation || null);
-              setUiState('DONE');
-            } else if (data.error && uiStateRef.current === 'GENERATING') {
-               setUiState('IDLE');
-               console.error(data.error);
-            }
-          })
-          .catch(err => {
-            console.error(err);
-            if (uiStateRef.current === 'GENERATING') {
-               setUiState('IDLE');
-            }
-          });
-        }
-      }, 400);
-      return () => clearTimeout(timeoutId);
-    }
-  }, [rects, selectionText]);
-
-  const showTooltip = uiState === 'GENERATING' || uiState === 'DONE';
-
-  const handleSearch = async (query: string) => {
-    if (!query.trim()) return;
-    setIsSearching(true);
-    
-    if (articleParagraphs.length === 0) {
-      setArticleParagraphs([
-        "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Cras cursus quam vel diam egestas, non elementum turpis finibus. Sed feugiat, justo accumsan feugiat sagittis, enim ex hendrerit turpis, auctor finibus eros odio ut purus. Sed sit amet mi tristique, fermentum elit id, mollis neque.",
-        "Curabitur facilisis varius enim ac dictum. Pellentesque suscipit tortor ac ex interdum, et interdum eros vulputate. Quisque tristique magna eu congue eleifend.",
-        "Integer laoreet congue elit, vel dignissim lorem feugiat non. Cras pellentesque lectus a iaculis porta. Nunc sit amet lorem auctor, mattis risus ac, mollis turpis."
-      ]);
-    }
-
-    try {
-      const res = await fetch('/api/generate-content', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ query }),
-      });
-      const data = await res.json();
-      if (data.title && data.paragraphs) {
-        // We do not overwrite the header text anymore
-        setArticleParagraphs(data.paragraphs);
-      }
-    } catch (err) {
-      console.error('Search error:', err);
-    } finally {
-      setIsSearching(false);
-    }
-  };
+  const showSetupBanner = health !== null && !health.aiConfigured;
 
   return (
-    <div className={`w-full min-h-screen ${showTooltip && uiState === 'GENERATING' ? 'cursor-none' : ''}`}>
-      <div className={`w-full max-w-[600px] mx-auto px-8 sm:px-16 min-h-screen pt-10 pb-24 font-sans leading-relaxed text-lg relative bg-[#FAE125] flex flex-col transition-colors duration-300 ${showTooltip ? 'text-[var(--color-primary-text)] sm:text-[rgba(51,51,51,0.3)]' : 'text-[var(--color-primary-text)]'}`}>
-        {showWelcome ? (
-          <div className="flex-1 flex flex-col justify-center gap-[12px]">
-            <h1 className="text-4xl font-semibold tracking-tight">
-              Welcome to <span className="block sm:inline">peek-a-word</span>
-            </h1>
-            <p className="text-xl leading-relaxed font-medium">
-              Enjoy the interactive reading experience where you can highlight any word to get an instant definition with contextual images.
-            </p>
-            <button 
-              onClick={handleEnterClick}
-              className="w-full h-[56px] border-[2.5px] border-black bg-[#FAE125] text-black font-semibold text-lg hover:bg-[#f5db18] transition-colors"
+    <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)]">
+      <header className="border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-4xl items-center justify-between px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--color-accent)] text-[var(--color-ink)]"
             >
-              Enter
-            </button>
+              <BookOpen className="h-4 w-4" />
+            </span>
+            <span className="font-serif text-xl font-semibold tracking-tight">UnderstandME</span>
           </div>
-        ) : (
-          <>
-            <div className="mb-12 flex items-center h-[56px] gap-3">
-              <button
-                onClick={() => setShowWelcome(true)}
-                className="h-full aspect-square flex items-center justify-center border-[2.5px] border-black bg-[#FAE125] shrink-0"
-              >
-                <ArrowLeft className="w-6 h-6 text-black" />
-              </button>
-              
-              <div className="flex-1 h-full border-[2.5px] border-black bg-[#FAE125] flex items-center px-4">
-                <input
-                  ref={inputRef}
-                  autoFocus
-                  value={headerText}
-                  onChange={(e) => {
-                    autoTypeActive.current = false;
-                    setIsTyping(false);
-                    setHeaderText(e.target.value);
-                  }}
-                  onFocus={() => {
-                    autoTypeActive.current = false;
-                    setIsTyping(false);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleSearch(headerText);
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  placeholder="Type something here"
-                  className="w-full bg-transparent focus:outline-none text-xl font-medium text-[var(--color-primary-text)] placeholder-[rgba(51,51,51,0.5)]"
-                  spellCheck={false}
-                />
-              </div>
+          <span className="rounded-full border border-[var(--color-border)] px-3 py-1 text-xs font-medium text-[var(--color-muted)]">
+            Local-first · Phase 1
+          </span>
+        </div>
+      </header>
 
-              <button
-                onClick={() => {
-                  if (articleParagraphs.length > 0) {
-                    setHeaderText('');
-                    setArticleParagraphs([]);
-                    inputRef.current?.focus();
-                  } else {
-                    handleSearch(headerText);
-                  }
-                }}
-                className="h-full aspect-square flex items-center justify-center border-[2.5px] border-black bg-[#FAE125] shrink-0"
-              >
-                {articleParagraphs.length > 0 ? (
-                  <X className="w-6 h-6 text-black" />
-                ) : (
-                  <Search className="w-6 h-6 text-black" />
-                )}
-              </button>
+      <main className="mx-auto max-w-3xl px-6 py-14 sm:py-20">
+        {showSetupBanner && (
+          <div
+            role="status"
+            className="mb-10 flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3.5 text-sm text-amber-950"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div>
+              <p className="font-semibold">Gemini API key not configured</p>
+              <p className="mt-0.5 leading-relaxed text-amber-900">
+                Add <code className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs">GEMINI_API_KEY</code> to{' '}
+                <code className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs">.env.local</code> and restart the
+                server to enable on-demand AI explanations and visual context.
+              </p>
             </div>
-            {articleParagraphs.map((p, i) => (
-              <ScrambleParagraph key={i} text={p} isSearching={isSearching} />
-            ))}
-          </>
+          </div>
         )}
+
+        {healthError && (
+          <div
+            role="alert"
+            className="mb-10 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3.5 text-sm text-red-900"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+            <div>
+              <p className="font-semibold">Server health check unavailable</p>
+              <p className="mt-0.5">{healthError}</p>
+            </div>
+          </div>
+        )}
+
+        <section className="max-w-2xl">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">
+            Interactive Reading Workspace
+          </p>
+          <h1 className="mt-3 font-serif text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
+            Read deeply. Understand{' '}
+            <mark className="rounded-sm bg-[var(--color-accent)] px-1.5 py-0.5 text-[var(--color-ink)]">
+              on demand
+            </mark>
+            .
+          </h1>
+          <p className="mt-6 font-serif text-lg leading-8 text-[var(--color-muted)]">
+            UnderstandME is a calm, local-first reading workspace built around your own documents. Files live inside a
+            local <code className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-sm">data/</code> folder and index
+            into built-in SQLite—no accounts, no cloud lock-in, and no surprise background API calls while you read.
+          </p>
+        </section>
+
+        <section aria-label="System status" className="mt-12 grid gap-3 sm:grid-cols-3">
+          <StatusCard
+            icon={<Sparkles className="h-4 w-4" />}
+            label="AI Service"
+            value={health ? (health.aiConfigured ? 'Configured' : 'Needs API key') : 'Checking…'}
+            ready={health?.aiConfigured ?? false}
+          />
+          <StatusCard
+            icon={<Database className="h-4 w-4" />}
+            label="SQLite Store"
+            value={health ? (health.dbReady ? 'Ready' : 'Scheduled M1') : 'Checking…'}
+            ready={health?.dbReady ?? false}
+          />
+          <StatusCard
+            icon={<HardDrive className="h-4 w-4" />}
+            label="Local Storage"
+            value={health ? (health.storageReady ? 'Ready' : 'Scheduled M1') : 'Checking…'}
+            ready={health?.storageReady ?? false}
+          />
+        </section>
+
+        <section className="mt-12 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6 sm:p-8">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <FileText className="h-4 w-4 text-[var(--color-muted)]" />
+            <h2>Phase 1 Roadmap</h2>
+          </div>
+          <ol className="mt-4 space-y-3 text-sm leading-6 text-[var(--color-muted)]">
+            <li className="flex items-baseline gap-3">
+              <span className="inline-block w-14 shrink-0 font-mono text-xs font-semibold text-[var(--color-ink)]">
+                M0
+              </span>
+              <span>Clean local-first baseline, strict TypeScript, health endpoint, and editorial shell.</span>
+            </li>
+            <li className="flex items-baseline gap-3">
+              <span className="inline-block w-14 shrink-0 font-mono text-xs font-semibold text-[var(--color-ink)]">
+                M1
+              </span>
+              <span>
+                <code className="rounded bg-black/5 px-1 py-0.5 font-mono text-xs">shared/types.ts</code>,{' '}
+                <code className="rounded bg-black/5 px-1 py-0.5 font-mono text-xs">server/db.ts</code>,{' '}
+                <code className="rounded bg-black/5 px-1 py-0.5 font-mono text-xs">server/storage.ts</code>, and
+                TXT / Markdown upload &amp; reader slice.
+              </span>
+            </li>
+            <li className="flex items-baseline gap-3">
+              <span className="inline-block w-14 shrink-0 font-mono text-xs font-semibold text-[var(--color-ink)]">
+                Next
+              </span>
+              <span>PDF reading, followed by EPUB support via foliate-js. Phase 2 video workflows deferred.</span>
+            </li>
+          </ol>
+          {health && (
+            <p className="mt-6 border-t border-[var(--color-border)] pt-4 font-mono text-xs text-[var(--color-muted)]">
+              Node {health.nodeVersion} · text: {health.models.text} · image: {health.models.image}
+            </p>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
+
+interface StatusCardProps {
+  icon: ReactNode;
+  label: string;
+  value: string;
+  ready: boolean;
+}
+
+function StatusCard({ icon, label, value, ready }: StatusCardProps) {
+  return (
+    <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
+      <div className="flex items-center justify-between text-[var(--color-muted)]">
+        <span className="text-xs font-medium uppercase tracking-wider">{label}</span>
+        {icon}
       </div>
-
-      <AnimatePresence>
-        {showTooltip && (
-          <>
-            {/* Desktop Tooltip */}
-            <div
-              className="fixed hidden sm:flex pointer-events-none z-40 items-start gap-3 transition-transform duration-[50ms]"
-              style={{
-                left: mousePos.x,
-                top: mousePos.y,
-                transform: `translate(16px, 16px)`
-              }}
-            >
-              {uiState === 'GENERATING' && (
-                <>
-                  <PixelArtLoader />
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                    transition={{ duration: 0.2, type: 'spring', bounce: 0.4 }}
-                    className="overflow-hidden pointer-events-none flex flex-col w-[304px] bg-black rounded-2xl rounded-tl-none p-5"
-                  >
-                    <div className="pb-5 shrink-0 flex flex-col gap-2.5">
-                      <div className="h-4 bg-gray-300 rounded-xl w-full animate-pulse flex-shrink-0"></div>
-                      <div className="h-4 bg-gray-300 rounded-xl w-11/12 animate-pulse flex-shrink-0"></div>
-                      <div className="h-4 bg-gray-300 rounded-xl w-4/5 animate-pulse flex-shrink-0"></div>
-                    </div>
-                    <div className="w-full h-48 sm:h-56 shrink-0 bg-gray-400 rounded-xl animate-pulse"></div>
-                  </motion.div>
-                </>
-              )}
-              {uiState === 'DONE' && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                  transition={{ duration: 0.2, type: 'spring', bounce: 0.4 }}
-                  className="overflow-hidden pointer-events-none flex flex-col w-[320px] bg-black rounded-2xl rounded-tl-none p-5"
-                >
-                  {explanation && (
-                    <div className="pb-5 shrink-0">
-                      <p className="text-sm text-white leading-relaxed font-medium">
-                        {explanation}
-                      </p>
-                    </div>
-                  )}
-                  {imageUrl && (
-                    <div className="w-full h-48 sm:h-56 shrink-0 bg-gray-900 flex items-center justify-center overflow-hidden rounded-xl">
-                      <img src={imageUrl} alt="Generated visual context" className="w-full h-full object-cover" />
-                    </div>
-                  )}
-                </motion.div>
-              )}
-            </div>
-
-            {/* Mobile Bottom Sheet */}
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="fixed inset-x-0 bottom-0 z-50 flex sm:hidden flex-col bg-white rounded-t-3xl p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.15)] pointer-events-auto"
-              style={{ paddingBottom: 'calc(1.5rem + env(safe-area-inset-bottom))' }}
-            >
-              <div className="w-12 h-1.5 bg-gray-200 rounded-full mx-auto mb-6"></div>
-              {uiState === 'GENERATING' && (
-                <div className="flex flex-col gap-4">
-                  <div className="flex flex-col gap-2.5 mb-4">
-                    <div className="h-4 bg-gray-200 rounded-xl w-full animate-pulse"></div>
-                    <div className="h-4 bg-gray-200 rounded-xl w-11/12 animate-pulse"></div>
-                    <div className="h-4 bg-gray-200 rounded-xl w-4/5 animate-pulse"></div>
-                  </div>
-                  <div className="w-full h-48 bg-gray-200 rounded-xl animate-pulse"></div>
-                </div>
-              )}
-              {uiState === 'DONE' && (
-                <div className="flex flex-col gap-4">
-                  {explanation && (
-                    <div className="text-base text-gray-800 leading-relaxed font-medium mb-2">
-                      {explanation}
-                    </div>
-                  )}
-                  {imageUrl && (
-                    <div className="w-full h-48 bg-gray-50 flex items-center justify-center overflow-hidden rounded-xl">
-                      <img src={imageUrl} alt="Generated visual context" className="w-full h-full object-cover" />
-                    </div>
-                  )}
-                </div>
-              )}
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      <div className="mt-2 flex items-center gap-2">
+        <span
+          aria-hidden="true"
+          className={`h-2 w-2 rounded-full ${ready ? 'bg-emerald-500' : 'bg-amber-400'}`}
+        />
+        <span className="text-sm font-semibold text-[var(--color-ink)]">{value}</span>
+      </div>
     </div>
   );
 }
