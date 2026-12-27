@@ -177,3 +177,56 @@
   border-top: 1px solid var(--reader-border);
   margin: 2em 0;
 }
+
+/* Explanation drawer theme tokens & prose */
+.reader-drawer {
+  background-color: var(--reader-bg);
+  border-color: var(--reader-border);
+  color: var(--reader-ink);
+}
+
+.drawer-prose h1,
+.drawer-prose h2,
+.drawer-prose h3 {
+  font-weight: 600;
+  margin-top: 1em;
+  margin-bottom: 0.35em;
+  font-size: 0.92em;
+  line-height: 1.35;
+}
+
+.drawer-prose h1:first-child,
+.drawer-prose h2:first-child,
+.drawer-prose h3:first-child {
+  margin-top: 0;
+}
+
+.drawer-prose p {
+  margin-bottom: 0.7em;
+}
+
+.drawer-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.drawer-prose ul,
+.drawer-prose ol {
+  padding-left: 1.25em;
+  margin-bottom: 0.7em;
+}
+
+.drawer-prose ul {
+  list-style-type: disc;
+}
+
+.drawer-prose ol {
+  list-style-type: decimal;
+}
+
+.drawer-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+  background-color: var(--reader-code-bg);
+  padding: 0.1em 0.3em;
+  border-radius: 0.2em;
+}

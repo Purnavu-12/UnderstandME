@@ -134,6 +134,22 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
     res.json({ document });
   });
 
+  router.get('/:id/highlights', (req, res) => {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      res.status(400).json({ error: 'Invalid document id.' });
+      return;
+    }
+
+    const document = db.getDocumentById(id);
+    if (!document) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    res.json({ highlights: db.listHighlightsForDocument(id) });
+  });
+
   router.get('/:id/file', (req, res) => {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -207,16 +223,20 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       return;
     }
 
+    const assetKeys = db.listAssetKeysForDocument(id);
     const deleted = db.deleteDocument(id);
     if (!deleted) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
 
-    try {
-      storage.deleteFileIfExists(deleted.storageKey);
-    } catch (err) {
-      console.error('Failed to delete stored file for document:', id, err);
+    const keysToDelete = [deleted.storageKey, ...assetKeys];
+    for (const key of keysToDelete) {
+      try {
+        storage.deleteFileIfExists(key);
+      } catch (err) {
+        console.error('Failed to delete stored file for document:', id, key, err);
+      }
     }
 
     res.json({ deleted: true, id: deleted.id });

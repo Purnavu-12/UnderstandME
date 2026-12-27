@@ -201,6 +201,7 @@ export default function App() {
         content={activeContent}
         loading={readerLoading}
         error={readerError}
+        aiConfigured={health?.aiConfigured ?? false}
         onBack={handleBackToLibrary}
         onProgressChange={handleProgressChange}
       />

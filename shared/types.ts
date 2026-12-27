@@ -6,7 +6,9 @@ export type ImageStyle = 'diagram' | 'metaphor' | 'illustration';
 
 export type ReadingTheme = 'light' | 'sepia' | 'dark';
 
-export type ExplanationModality = 'explain' | 'visualize' | 'both';
+export type ExplanationModality = 'text' | 'image';
+
+export type ExplanationAction = 'explain' | 'visualize' | 'both';
 
 export interface TocEntry {
   title: string;
@@ -55,6 +57,65 @@ export interface DocumentRecord extends DocumentSummary {
   toc: TocEntry[];
 }
 
+export interface HighlightRecord {
+  id: string;
+  documentId: string;
+  section: number;
+  exact: string;
+  prefix: string;
+  suffix: string;
+  surroundingContext: string;
+  createdAt: string;
+}
+
+export interface ExplanationRecord {
+  id: string;
+  highlightId: string;
+  cacheKey: string;
+  modality: ExplanationModality;
+  variant: string;
+  promptVersion: string;
+  contentMd: string | null;
+  caption: string | null;
+  assetUrl: string | null;
+  visualPrompt: string | null;
+  modelUsed: string | null;
+  createdAt: string;
+}
+
+export interface ExplanationMessage {
+  id: string;
+  highlightId: string;
+  role: 'user' | 'assistant';
+  contentMd: string;
+  createdAt: string;
+}
+
+export interface HighlightWithExplanations extends HighlightRecord {
+  explanations: ExplanationRecord[];
+  messages: ExplanationMessage[];
+}
+
+export interface ExplainTextRequest {
+  documentId: string;
+  locator: TextLocator;
+  surroundingContext: string;
+  level: ExplanationLevel;
+}
+
+export interface ExplainImageRequest {
+  documentId: string;
+  locator: TextLocator;
+  surroundingContext: string;
+  style: ImageStyle;
+  regenerate?: boolean;
+}
+
+export interface FollowUpRequest {
+  highlightId: string;
+  question: string;
+}
+
 export interface UploadDocumentResponse {
   document: DocumentRecord;
   deduplicated: boolean;
@@ -75,25 +136,27 @@ export interface HealthResponse {
 export type ExplanationState =
   | { status: 'idle' }
   | { status: 'popover'; selection: SelectionEvent }
-  | { status: 'loading'; selection: SelectionEvent; modality: ExplanationModality }
+  | { status: 'loading'; selection: SelectionEvent; modality: ExplanationAction }
   | {
       status: 'streaming';
       selection: SelectionEvent;
-      modality: ExplanationModality;
+      modality: ExplanationAction;
       partialContent: string;
     }
   | {
       status: 'ready';
       selection: SelectionEvent;
-      modality: ExplanationModality;
+      modality: ExplanationAction;
       contentMd: string;
       caption?: string;
       assetUrl?: string;
+      highlightId?: string;
+      cached?: boolean;
     }
   | {
       status: 'error';
       selection: SelectionEvent;
-      modality: ExplanationModality;
+      modality: ExplanationAction;
       message: string;
     };
 
@@ -102,3 +165,7 @@ export const MAX_SELECTION_CHARS = 1500;
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const CONTEXT_WINDOW_CHARS = 3500;
 export const LOCATOR_CONTEXT_CHARS = 32;
+export const MAX_LOCATOR_AFFIX_CHARS = 128;
+export const MIN_FOLLOWUP_CHARS = 2;
+export const MAX_FOLLOWUP_CHARS = 1000;
+export const MAX_FOLLOWUP_HISTORY = 12;

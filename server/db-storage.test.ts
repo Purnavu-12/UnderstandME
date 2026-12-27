@@ -101,7 +101,7 @@ describe('server/storage + server/db', () => {
     db.insertExplanation({
       highlightId: highlight.id,
       cacheKey: `cache-${highlight.id}`,
-      modality: 'explain',
+      modality: 'text',
       variant: 'standard',
       promptVersion: 'v1',
       contentMd: 'Explanation body',

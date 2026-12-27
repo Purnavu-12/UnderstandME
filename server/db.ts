@@ -6,7 +6,12 @@ import type {
   DocumentFormat,
   DocumentRecord,
   DocumentSummary,
+  ExplanationMessage,
   ExplanationModality,
+  ExplanationRecord,
+  HighlightRecord,
+  HighlightWithExplanations,
+  TextLocator,
   TocEntry,
 } from '../shared/types.ts';
 
@@ -23,6 +28,44 @@ interface DocumentRow {
   progress_section: number;
   created_at: string;
   last_opened_at: string | null;
+}
+
+interface HighlightRow {
+  id: string;
+  document_id: string;
+  section: number;
+  exact: string;
+  prefix: string;
+  suffix: string;
+  surrounding_context: string;
+  created_at: string;
+}
+
+interface ExplanationRow {
+  id: string;
+  highlight_id: string;
+  cache_key: string;
+  modality: string;
+  variant: string;
+  prompt_version: string;
+  content_md: string | null;
+  caption: string | null;
+  asset_key: string | null;
+  visual_prompt: string | null;
+  model_used: string | null;
+  created_at: string;
+}
+
+interface ExplanationMessageRow {
+  id: string;
+  highlight_id: string;
+  role: string;
+  content_md: string;
+  created_at: string;
+}
+
+export interface StoredExplanation extends ExplanationRecord {
+  assetKey: string | null;
 }
 
 export interface InsertDocumentInput {
@@ -77,9 +120,21 @@ export interface DatabaseService {
   insertDocument(input: InsertDocumentInput): DocumentRecord;
   updateDocumentProgress(id: string, section: number): DocumentRecord | null;
   deleteDocument(id: string): DocumentRecord | null;
-  insertHighlight(input: InsertHighlightInput): { id: string };
-  insertExplanation(input: InsertExplanationInput): { id: string };
-  insertExplanationMessage(input: InsertExplanationMessageInput): { id: string };
+  findHighlightByLocator(documentId: string, locator: TextLocator): HighlightRecord | null;
+  getHighlightById(id: string): HighlightRecord | null;
+  listHighlightsForDocument(documentId: string): HighlightWithExplanations[];
+  insertHighlight(input: InsertHighlightInput): HighlightRecord;
+  deleteHighlight(id: string): { deleted: boolean; assetKeys: string[] };
+  getExplanationById(id: string): StoredExplanation | null;
+  getExplanationByCacheKey(cacheKey: string): StoredExplanation | null;
+  insertExplanation(input: InsertExplanationInput): StoredExplanation;
+  replaceExplanationByCacheKey(input: InsertExplanationInput): {
+    explanation: StoredExplanation;
+    previousAssetKey: string | null;
+  };
+  listMessagesForHighlight(highlightId: string, limit?: number): ExplanationMessage[];
+  insertExplanationMessage(input: InsertExplanationMessageInput): ExplanationMessage;
+  listAssetKeysForDocument(documentId: string): string[];
   countDocumentRelations(documentId: string): {
     highlights: number;
     explanations: number;
@@ -120,6 +175,52 @@ function mapRecord(row: DocumentRow): DocumentRecord {
   };
 }
 
+function mapHighlight(row: HighlightRow): HighlightRecord {
+  return {
+    id: row.id,
+    documentId: row.document_id,
+    section: row.section,
+    exact: row.exact,
+    prefix: row.prefix,
+    suffix: row.suffix,
+    surroundingContext: row.surrounding_context,
+    createdAt: row.created_at,
+  };
+}
+
+function mapStoredExplanation(row: ExplanationRow): StoredExplanation {
+  return {
+    id: row.id,
+    highlightId: row.highlight_id,
+    cacheKey: row.cache_key,
+    modality: row.modality === 'image' ? 'image' : 'text',
+    variant: row.variant,
+    promptVersion: row.prompt_version,
+    contentMd: row.content_md,
+    caption: row.caption,
+    assetUrl: row.asset_key ? `/api/assets/${row.id}` : null,
+    assetKey: row.asset_key,
+    visualPrompt: row.visual_prompt,
+    modelUsed: row.model_used,
+    createdAt: row.created_at,
+  };
+}
+
+export function stripAssetKey(exp: StoredExplanation): ExplanationRecord {
+  const { assetKey: _assetKey, ...wire } = exp;
+  return wire;
+}
+
+function mapMessage(row: ExplanationMessageRow): ExplanationMessage {
+  return {
+    id: row.id,
+    highlightId: row.highlight_id,
+    role: row.role === 'assistant' ? 'assistant' : 'user',
+    contentMd: row.content_md,
+    createdAt: row.created_at,
+  };
+}
+
 export function createDatabase(dbPath: string): DatabaseService {
   const resolvedPath = path.resolve(dbPath);
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
@@ -155,6 +256,9 @@ export function createDatabase(dbPath: string): DatabaseService {
       created_at TEXT NOT NULL,
       FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
     );
+
+    CREATE INDEX IF NOT EXISTS idx_highlights_doc_section
+      ON highlights(document_id, section);
 
     CREATE TABLE IF NOT EXISTS explanations (
       id TEXT PRIMARY KEY,
@@ -219,11 +323,56 @@ export function createDatabase(dbPath: string): DatabaseService {
 
   const stmtDeleteDoc = db.prepare(`DELETE FROM documents WHERE id = ?`);
 
+  const stmtFindHighlight = db.prepare(`
+    SELECT id, document_id, section, exact, prefix, suffix, surrounding_context, created_at
+    FROM highlights
+    WHERE document_id = ? AND section = ? AND exact = ? AND prefix = ? AND suffix = ?
+    ORDER BY created_at ASC
+    LIMIT 1
+  `);
+
+  const stmtGetHighlightById = db.prepare(`
+    SELECT id, document_id, section, exact, prefix, suffix, surrounding_context, created_at
+    FROM highlights
+    WHERE id = ?
+  `);
+
+  const stmtListHighlightsForDoc = db.prepare(`
+    SELECT id, document_id, section, exact, prefix, suffix, surrounding_context, created_at
+    FROM highlights
+    WHERE document_id = ?
+    ORDER BY section ASC, created_at ASC
+  `);
+
   const stmtInsertHighlight = db.prepare(`
     INSERT INTO highlights (
       id, document_id, section, exact, prefix, suffix, surrounding_context, created_at
     )
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const stmtDeleteHighlight = db.prepare(`DELETE FROM highlights WHERE id = ?`);
+
+  const stmtGetExpById = db.prepare(`
+    SELECT id, highlight_id, cache_key, modality, variant, prompt_version,
+           content_md, caption, asset_key, visual_prompt, model_used, created_at
+    FROM explanations
+    WHERE id = ?
+  `);
+
+  const stmtGetExpByCacheKey = db.prepare(`
+    SELECT id, highlight_id, cache_key, modality, variant, prompt_version,
+           content_md, caption, asset_key, visual_prompt, model_used, created_at
+    FROM explanations
+    WHERE cache_key = ?
+  `);
+
+  const stmtListExpForHighlight = db.prepare(`
+    SELECT id, highlight_id, cache_key, modality, variant, prompt_version,
+           content_md, caption, asset_key, visual_prompt, model_used, created_at
+    FROM explanations
+    WHERE highlight_id = ?
+    ORDER BY created_at DESC
   `);
 
   const stmtInsertExplanation = db.prepare(`
@@ -234,9 +383,31 @@ export function createDatabase(dbPath: string): DatabaseService {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  const stmtDeleteExpByCacheKey = db.prepare(`DELETE FROM explanations WHERE cache_key = ?`);
+
+  const stmtListMessages = db.prepare(`
+    SELECT id, highlight_id, role, content_md, created_at
+    FROM explanation_messages
+    WHERE highlight_id = ?
+    ORDER BY created_at ASC
+  `);
+
   const stmtInsertMessage = db.prepare(`
     INSERT INTO explanation_messages (id, highlight_id, role, content_md, created_at)
     VALUES (?, ?, ?, ?, ?)
+  `);
+
+  const stmtAssetKeysForDoc = db.prepare(`
+    SELECT e.asset_key AS asset_key
+    FROM explanations e
+    INNER JOIN highlights h ON h.id = e.highlight_id
+    WHERE h.document_id = ? AND e.asset_key IS NOT NULL
+  `);
+
+  const stmtAssetKeysForHighlight = db.prepare(`
+    SELECT asset_key
+    FROM explanations
+    WHERE highlight_id = ? AND asset_key IS NOT NULL
   `);
 
   const stmtCountHighlights = db.prepare(
@@ -311,7 +482,37 @@ export function createDatabase(dbPath: string): DatabaseService {
     return existing;
   }
 
-  function insertHighlight(input: InsertHighlightInput): { id: string } {
+  function findHighlightByLocator(documentId: string, locator: TextLocator): HighlightRecord | null {
+    const row = stmtFindHighlight.get(
+      documentId,
+      locator.section,
+      locator.exact,
+      locator.prefix,
+      locator.suffix,
+    ) as unknown as HighlightRow | undefined;
+    return row ? mapHighlight(row) : null;
+  }
+
+  function getHighlightById(id: string): HighlightRecord | null {
+    const row = stmtGetHighlightById.get(id) as unknown as HighlightRow | undefined;
+    return row ? mapHighlight(row) : null;
+  }
+
+  function listHighlightsForDocument(documentId: string): HighlightWithExplanations[] {
+    const rows = stmtListHighlightsForDoc.all(documentId) as unknown as HighlightRow[];
+    return rows.map((row) => {
+      const highlight = mapHighlight(row);
+      const expRows = stmtListExpForHighlight.all(row.id) as unknown as ExplanationRow[];
+      const msgRows = stmtListMessages.all(row.id) as unknown as ExplanationMessageRow[];
+      return {
+        ...highlight,
+        explanations: expRows.map((e) => stripAssetKey(mapStoredExplanation(e))),
+        messages: msgRows.map(mapMessage),
+      };
+    });
+  }
+
+  function insertHighlight(input: InsertHighlightInput): HighlightRecord {
     const id = input.id ?? crypto.randomUUID();
     const now = new Date().toISOString();
     stmtInsertHighlight.run(
@@ -324,10 +525,27 @@ export function createDatabase(dbPath: string): DatabaseService {
       input.surroundingContext,
       now,
     );
-    return { id };
+    return getHighlightById(id)!;
   }
 
-  function insertExplanation(input: InsertExplanationInput): { id: string } {
+  function deleteHighlight(id: string): { deleted: boolean; assetKeys: string[] } {
+    const assetRows = stmtAssetKeysForHighlight.all(id) as unknown as Array<{ asset_key: string }>;
+    const assetKeys = assetRows.map((r) => r.asset_key);
+    const result = stmtDeleteHighlight.run(id);
+    return { deleted: Number(result.changes) > 0, assetKeys };
+  }
+
+  function getExplanationById(id: string): StoredExplanation | null {
+    const row = stmtGetExpById.get(id) as unknown as ExplanationRow | undefined;
+    return row ? mapStoredExplanation(row) : null;
+  }
+
+  function getExplanationByCacheKey(cacheKey: string): StoredExplanation | null {
+    const row = stmtGetExpByCacheKey.get(cacheKey) as unknown as ExplanationRow | undefined;
+    return row ? mapStoredExplanation(row) : null;
+  }
+
+  function insertExplanation(input: InsertExplanationInput): StoredExplanation {
     const id = input.id ?? crypto.randomUUID();
     const now = new Date().toISOString();
     stmtInsertExplanation.run(
@@ -344,14 +562,71 @@ export function createDatabase(dbPath: string): DatabaseService {
       input.modelUsed,
       now,
     );
-    return { id };
+    return getExplanationById(id)!;
   }
 
-  function insertExplanationMessage(input: InsertExplanationMessageInput): { id: string } {
+  function replaceExplanationByCacheKey(input: InsertExplanationInput): {
+    explanation: StoredExplanation;
+    previousAssetKey: string | null;
+  } {
+    const previous = getExplanationByCacheKey(input.cacheKey);
+    const id = input.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (previous) {
+        stmtDeleteExpByCacheKey.run(input.cacheKey);
+      }
+      stmtInsertExplanation.run(
+        id,
+        input.highlightId,
+        input.cacheKey,
+        input.modality,
+        input.variant,
+        input.promptVersion,
+        input.contentMd,
+        input.caption,
+        input.assetKey,
+        input.visualPrompt,
+        input.modelUsed,
+        now,
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return {
+      explanation: getExplanationById(id)!,
+      previousAssetKey: previous?.assetKey ?? null,
+    };
+  }
+
+  function listMessagesForHighlight(highlightId: string, limit?: number): ExplanationMessage[] {
+    const rows = stmtListMessages.all(highlightId) as unknown as ExplanationMessageRow[];
+    const mapped = rows.map(mapMessage);
+    if (typeof limit === 'number' && limit > 0 && mapped.length > limit) {
+      return mapped.slice(mapped.length - limit);
+    }
+    return mapped;
+  }
+
+  function insertExplanationMessage(input: InsertExplanationMessageInput): ExplanationMessage {
     const id = input.id ?? crypto.randomUUID();
     const now = new Date().toISOString();
     stmtInsertMessage.run(id, input.highlightId, input.role, input.contentMd, now);
-    return { id };
+    return {
+      id,
+      highlightId: input.highlightId,
+      role: input.role,
+      contentMd: input.contentMd,
+      createdAt: now,
+    };
+  }
+
+  function listAssetKeysForDocument(documentId: string): string[] {
+    const rows = stmtAssetKeysForDoc.all(documentId) as unknown as Array<{ asset_key: string }>;
+    return rows.map((r) => r.asset_key);
   }
 
   function countDocumentRelations(documentId: string) {
@@ -378,9 +653,18 @@ export function createDatabase(dbPath: string): DatabaseService {
     insertDocument,
     updateDocumentProgress,
     deleteDocument,
+    findHighlightByLocator,
+    getHighlightById,
+    listHighlightsForDocument,
     insertHighlight,
+    deleteHighlight,
+    getExplanationById,
+    getExplanationByCacheKey,
     insertExplanation,
+    replaceExplanationByCacheKey,
+    listMessagesForHighlight,
     insertExplanationMessage,
+    listAssetKeysForDocument,
     countDocumentRelations,
     close,
   };
