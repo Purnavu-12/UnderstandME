@@ -15,6 +15,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Download,
   List,
   Moon,
   Sun,
@@ -22,24 +23,17 @@ import {
 import {
   CONTEXT_WINDOW_CHARS,
   type DocumentRecord,
-  type ExplanationAction,
-  type ExplanationLevel,
-  type ExplanationMessage,
-  type ExplanationRecord,
-  type HighlightWithExplanations,
-  type ImageStyle,
   type ReadingTheme,
   type SelectionEvent,
-  type TextLocator,
 } from '../../shared/types.ts';
+import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
 import {
   computeHighlightOverlays,
   type HighlightOverlayItem,
 } from '../lib/highlight-overlay.ts';
 import { pdfjsLib } from '../lib/pdf-worker.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
-import { consumeSseStream } from '../lib/sse.ts';
-import { ExplanationDrawer, type DrawerSectionStatus } from './ExplanationDrawer.tsx';
+import { ExplanationDrawer } from './ExplanationDrawer.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
 interface PdfReaderProps {
@@ -47,12 +41,6 @@ interface PdfReaderProps {
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (pageNumber: number) => void;
-}
-
-interface ActiveContext {
-  highlightId: string | null;
-  locator: TextLocator;
-  surroundingContext: string;
 }
 
 type ZoomMode = 'fit' | 0.75 | 1 | 1.25 | 1.5 | 2;
@@ -68,7 +56,6 @@ const ZOOM_PRESETS: Array<{ value: ZoomMode; label: string }> = [
 
 const THEME_STORAGE_KEY = 'understandme.theme';
 const ZOOM_STORAGE_KEY = 'understandme.pdfZoom';
-const DRAWER_WIDTH_STORAGE_KEY = 'understandme.drawerWidth';
 
 function loadTheme(): ReadingTheme {
   try {
@@ -94,30 +81,6 @@ function loadZoom(): ZoomMode {
     // ignore
   }
   return 1;
-}
-
-function loadDrawerWidth(): number {
-  try {
-    const saved = Number(localStorage.getItem(DRAWER_WIDTH_STORAGE_KEY));
-    if (Number.isFinite(saved) && saved >= 320 && saved <= 560) {
-      return saved;
-    }
-  } catch {
-    // ignore
-  }
-  return 380;
-}
-
-async function readError(res: Response, fallback: string): Promise<string> {
-  try {
-    const data = (await res.json()) as { error?: string };
-    if (data && typeof data.error === 'string' && data.error.trim()) {
-      return data.error;
-    }
-  } catch {
-    // ignore
-  }
-  return `${fallback} (HTTP ${res.status})`;
 }
 
 async function extractPagePlainText(pdf: PDFDocumentProxy, pageNum: number): Promise<string> {
@@ -153,7 +116,6 @@ export function PdfReader({
 
   const [theme, setTheme] = useState<ReadingTheme>(loadTheme);
   const [zoom, setZoom] = useState<ZoomMode>(loadZoom);
-  const [drawerWidth, setDrawerWidth] = useState<number>(loadDrawerWidth);
   const [showSidebar, setShowSidebar] = useState(doc.toc.length > 0);
   const [sidebarTab, setSidebarTab] = useState<'toc' | 'highlights'>(
     doc.toc.length > 0 ? 'toc' : 'highlights',
@@ -169,324 +131,19 @@ export function PdfReader({
   const [pageInput, setPageInput] = useState<string>(String(pageNumber));
   const [pageRenderVersion, setPageRenderVersion] = useState(0);
   const [hostWidth, setHostWidth] = useState(0);
-
-  // Selection popover
-  const [popoverSelection, setPopoverSelection] = useState<SelectionEvent | null>(null);
-
-  // Persistent highlights & overlays
-  const [highlights, setHighlights] = useState<HighlightWithExplanations[]>([]);
   const [overlays, setOverlays] = useState<HighlightOverlayItem[]>([]);
 
-  // Drawer state
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeContext, setActiveContext] = useState<ActiveContext | null>(null);
-
-  // Text explanation state
-  const [level, setLevel] = useState<ExplanationLevel>('standard');
-  const [textStatus, setTextStatus] = useState<DrawerSectionStatus>('idle');
-  const [textContent, setTextContent] = useState('');
-  const [textCached, setTextCached] = useState(false);
-  const [textError, setTextError] = useState<string | null>(null);
-
-  // Image explanation state
-  const [style, setStyle] = useState<ImageStyle>('diagram');
-  const [imageStatus, setImageStatus] = useState<DrawerSectionStatus>('idle');
-  const [imageRecord, setImageRecord] = useState<ExplanationRecord | null>(null);
-  const [imageCached, setImageCached] = useState(false);
-  const [imageError, setImageError] = useState<string | null>(null);
-
-  // Follow-up state
-  const [messages, setMessages] = useState<ExplanationMessage[]>([]);
-  const [followupStatus, setFollowupStatus] = useState<DrawerSectionStatus>('idle');
-  const [followupDraftText, setFollowupDraftText] = useState('');
-  const [followupError, setFollowupError] = useState<string | null>(null);
-
-  const textAbortRef = useRef<AbortController | null>(null);
-  const imageAbortRef = useRef<AbortController | null>(null);
-  const followupAbortRef = useRef<AbortController | null>(null);
-
-  const abortAll = useCallback(() => {
-    textAbortRef.current?.abort();
-    textAbortRef.current = null;
-    imageAbortRef.current?.abort();
-    imageAbortRef.current = null;
-    followupAbortRef.current?.abort();
-    followupAbortRef.current = null;
-  }, []);
-
-  const refreshHighlights = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/highlights`);
-      if (!res.ok) return;
-      const data = (await res.json()) as { highlights: HighlightWithExplanations[] };
-      setHighlights(data.highlights);
-    } catch {
-      // ignore transient error
-    }
-  }, [doc.id]);
-
-  // Persist reader prefs
-  useEffect(() => {
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // ignore
-    }
-  }, [theme]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(ZOOM_STORAGE_KEY, String(zoom));
-    } catch {
-      // ignore
-    }
-  }, [zoom]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(drawerWidth));
-    } catch {
-      // ignore
-    }
-  }, [drawerWidth]);
-
-  useEffect(() => {
-    setPageInput(String(pageNumber));
-  }, [pageNumber]);
-
-  // Track viewport host width for Fit Width zoom
-  useEffect(() => {
-    const el = viewportHostRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setHostWidth(Math.floor(entry.contentRect.width));
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  // Load PDF document
-  useEffect(() => {
-    abortAll();
-    setPopoverSelection(null);
-    setDrawerOpen(false);
-    setActiveContext(null);
-    setPdfLoading(true);
-    setPdfError(null);
-    pageTextCacheRef.current.clear();
-
-    const initialPage = doc.progressSection >= 1 ? doc.progressSection : 1;
-    setPageNumber(doc.pageCount ? Math.min(initialPage, doc.pageCount) : initialPage);
-    setShowSidebar(doc.toc.length > 0);
-    setSidebarTab(doc.toc.length > 0 ? 'toc' : 'highlights');
-    void refreshHighlights();
-
-    const loadingTask = pdfjsLib.getDocument({
-      url: `/api/documents/${encodeURIComponent(doc.id)}/file`,
-    });
-
-    let cancelled = false;
-    loadingTask.promise
-      .then((pdf) => {
-        if (cancelled) {
-          void loadingTask.destroy();
-          return;
-        }
-        pdfDocRef.current = pdf;
-        setNumPages(pdf.numPages);
-        setPageNumber((prev) => Math.min(Math.max(1, prev), pdf.numPages));
-        setPdfLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setPdfError(err instanceof Error ? err.message : 'Failed to load PDF document.');
-        setPdfLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-      abortAll();
-      renderTaskRef.current?.cancel();
-      textLayerInstanceRef.current?.cancel();
-      pdfDocRef.current = null;
-      void loadingTask.destroy();
-    };
-  }, [doc.id, doc.pageCount, doc.toc.length, abortAll, refreshHighlights]);
-
-  // Render active PDF page onto canvas + selectable textLayer
-  useEffect(() => {
-    const pdf = pdfDocRef.current;
-    const canvas = canvasRef.current;
-    const textLayerEl = textLayerRef.current;
-    const stageEl = pageStageRef.current;
-    if (!pdf || !canvas || !textLayerEl || !stageEl || pdfLoading) return;
-
-    let cancelled = false;
-
-    const renderPage = async () => {
-      // Cancel and wait for any previous canvas render to settle before reusing the canvas.
-      renderTaskRef.current?.cancel();
-      renderTaskRef.current = null;
-      textLayerInstanceRef.current?.cancel();
-      textLayerInstanceRef.current = null;
-      await renderInFlightRef.current.catch(() => {});
-      if (cancelled) return;
-
-      try {
-        const page = await pdf.getPage(pageNumber);
-        if (cancelled) {
-          page.cleanup();
-          return;
-        }
-
-        const baseViewport = page.getViewport({ scale: 1 });
-        let scale: number = typeof zoom === 'number' ? zoom : 1;
-        if (zoom === 'fit') {
-          const availableWidth = Math.max(280, (hostWidth || viewportHostRef.current?.clientWidth || 720) - 24);
-          scale = Math.min(2, Math.max(0.5, availableWidth / baseViewport.width));
-        }
-
-        const cssViewport = page.getViewport({ scale });
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const renderViewport = page.getViewport({ scale: scale * dpr });
-
-        // Fetch text content first so we never kick off a canvas render only to cancel it during teardown.
-        const textContent = await page.getTextContent();
-        if (cancelled) {
-          page.cleanup();
-          return;
-        }
-
-        canvas.width = Math.floor(renderViewport.width);
-        canvas.height = Math.floor(renderViewport.height);
-        canvas.style.width = `${cssViewport.width}px`;
-        canvas.style.height = `${cssViewport.height}px`;
-        canvas.getContext('2d')?.setTransform(1, 0, 0, 1, 0, 0);
-
-        stageEl.style.width = `${cssViewport.width}px`;
-        stageEl.style.height = `${cssViewport.height}px`;
-        stageEl.style.setProperty('--scale-factor', String(scale));
-        stageEl.style.setProperty('--total-scale-factor', String(scale));
-
-        textLayerEl.innerHTML = '';
-        textLayerEl.style.width = `${cssViewport.width}px`;
-        textLayerEl.style.height = `${cssViewport.height}px`;
-        textLayerEl.style.setProperty('--scale-factor', String(scale));
-        textLayerEl.style.setProperty('--total-scale-factor', String(scale));
-
-        // Cache current page plain text for adjacent-page context enrichment.
-        const pagePlain = textContent.items
-          .map((item) => ('str' in item && typeof item.str === 'string' ? item.str : ''))
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        pageTextCacheRef.current.set(pageNumber, pagePlain);
-
-        const renderTask = page.render({
-          canvas,
-          viewport: renderViewport,
-        });
-        renderTaskRef.current = renderTask;
-        // Attach a rejection handler immediately so rapid cancels never surface as uncaught promises.
-        const safeCanvasPromise = renderTask.promise.catch((err: unknown) => {
-          if (err instanceof Error && err.name === 'RenderingCancelledException') {
-            return;
-          }
-          throw err;
-        });
-
-        const textLayer = new pdfjsLib.TextLayer({
-          textContentSource: textContent,
-          container: textLayerEl,
-          viewport: cssViewport,
-        });
-        textLayerInstanceRef.current = textLayer;
-        const safeTextPromise = textLayer.render().catch((err: unknown) => {
-          if (err instanceof Error && (err.name === 'AbortException' || err.name === 'RenderingCancelledException')) {
-            return;
-          }
-          throw err;
-        });
-
-        const combined = Promise.all([safeCanvasPromise, safeTextPromise]).then(() => {});
-        renderInFlightRef.current = combined.catch(() => {});
-        await combined;
-        page.cleanup();
-
-        if (!cancelled) {
-          setPageRenderVersion((v) => v + 1);
-        }
-      } catch (err) {
-        if (cancelled) return;
-        if (
-          err instanceof Error &&
-          (err.name === 'RenderingCancelledException' || err.name === 'AbortException')
-        ) {
-          return;
-        }
-        console.error('PDF page render error:', err);
-      }
-    };
-
-    void renderPage();
-
-    return () => {
-      cancelled = true;
-      renderTaskRef.current?.cancel();
-      textLayerInstanceRef.current?.cancel();
-    };
-  }, [pageNumber, zoom, hostWidth, pdfLoading]);
-
-  const pageHighlights = highlights.filter((h) => h.section === pageNumber);
-
-  // Recompute overlay bands whenever page finishes rendering, highlights change, or layout shifts.
-  const recomputeOverlays = useCallback(() => {
-    if (!textLayerRef.current || !pageStageRef.current) {
-      setOverlays([]);
-      return;
-    }
-    const matching = highlights.filter((h) => h.section === pageNumber);
-    setOverlays(computeHighlightOverlays(textLayerRef.current, pageStageRef.current, matching));
-  }, [highlights, pageNumber]);
-
-  useLayoutEffect(() => {
-    recomputeOverlays();
-  }, [recomputeOverlays, pageRenderVersion, drawerOpen, drawerWidth, showSidebar, zoom]);
+  const effectiveFitWidth = zoom === 'fit' ? hostWidth : 0;
 
   const goToPage = useCallback(
     (target: number) => {
       const clamped = Math.min(Math.max(1, target), Math.max(1, numPages));
       setPageNumber(clamped);
-      setPopoverSelection(null);
       window.getSelection()?.removeAllRanges();
       onProgressChange(clamped);
     },
     [numPages, onProgressChange],
   );
-
-  // Keyboard navigation Left/Right when not typing in input/textarea
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        goToPage(pageNumber - 1);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        goToPage(pageNumber + 1);
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [pageNumber, goToPage]);
 
   const buildEnrichedContext = useCallback(
     async (baseSelection: SelectionEvent): Promise<string> => {
@@ -525,202 +182,261 @@ export function PdfReader({
     [pageNumber],
   );
 
-  const runTextExplain = useCallback(
-    async (ctx: ActiveContext, targetLevel: ExplanationLevel) => {
-      textAbortRef.current?.abort();
-      const controller = new AbortController();
-      textAbortRef.current = controller;
-
-      setTextStatus('loading');
-      setTextContent('');
-      setTextCached(false);
-      setTextError(null);
-
-      try {
-        const res = await fetch('/api/explain/text', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            documentId: doc.id,
-            locator: ctx.locator,
-            surroundingContext: ctx.surroundingContext,
-            level: targetLevel,
-          }),
-        });
-
-        if (!res.ok) {
-          throw new Error(await readError(res, 'Failed to explain passage'));
-        }
-
-        let streamed = '';
-        await consumeSseStream(
-          res,
-          (evt) => {
-            if (evt.event === 'chunk') {
-              const payload = JSON.parse(evt.data) as { text?: string };
-              if (payload.text) {
-                streamed += payload.text;
-                setTextStatus('streaming');
-                setTextContent(streamed);
-              }
-            } else if (evt.event === 'done') {
-              const payload = JSON.parse(evt.data) as {
-                highlightId: string;
-                explanation: ExplanationRecord;
-                cached: boolean;
-              };
-              setTextStatus('ready');
-              setTextContent(payload.explanation.contentMd || streamed);
-              setTextCached(Boolean(payload.cached));
-              setActiveContext((prev) =>
-                prev ? { ...prev, highlightId: payload.highlightId } : prev,
-              );
-              void refreshHighlights();
-            } else if (evt.event === 'error') {
-              const payload = JSON.parse(evt.data) as { error?: string };
-              throw new Error(payload.error || 'Streaming explanation failed.');
-            }
-          },
-          controller.signal,
-        );
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setTextStatus('error');
-        setTextError(err instanceof Error ? err.message : 'Failed to explain passage.');
+  const companion = usePassageCompanion({
+    documentId: doc.id,
+    enrichContext: buildEnrichedContext,
+    onNavigateToHighlightSection: (sec) => {
+      if (sec !== pageNumber && sec >= 1 && sec <= numPages) {
+        goToPage(sec);
       }
     },
-    [doc.id, refreshHighlights],
-  );
+  });
 
-  const runImageExplain = useCallback(
-    async (ctx: ActiveContext, targetStyle: ImageStyle, regenerate = false) => {
-      imageAbortRef.current?.abort();
-      const controller = new AbortController();
-      imageAbortRef.current = controller;
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
-      setImageStatus('loading');
-      setImageCached(false);
-      setImageError(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(ZOOM_STORAGE_KEY, String(zoom));
+    } catch {
+      // ignore
+    }
+  }, [zoom]);
 
-      try {
-        const res = await fetch('/api/explain/image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            documentId: doc.id,
-            locator: ctx.locator,
-            surroundingContext: ctx.surroundingContext,
-            style: targetStyle,
-            regenerate,
-          }),
-        });
+  useEffect(() => {
+    setPageInput(String(pageNumber));
+  }, [pageNumber]);
 
-        if (!res.ok) {
-          throw new Error(await readError(res, 'Failed to generate visual'));
+  useEffect(() => {
+    const el = viewportHostRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setHostWidth(Math.floor(entry.contentRect.width));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    setPdfLoading(true);
+    setPdfError(null);
+    pageTextCacheRef.current.clear();
+
+    const initialPage = doc.progressSection >= 1 ? doc.progressSection : 1;
+    setPageNumber(doc.pageCount ? Math.min(initialPage, doc.pageCount) : initialPage);
+    setShowSidebar(doc.toc.length > 0);
+    setSidebarTab(doc.toc.length > 0 ? 'toc' : 'highlights');
+
+    const loadingTask = pdfjsLib.getDocument({
+      url: `/api/documents/${encodeURIComponent(doc.id)}/file`,
+    });
+
+    let cancelled = false;
+    loadingTask.promise
+      .then((pdf) => {
+        if (cancelled) {
+          void loadingTask.destroy();
+          return;
         }
-
-        const payload = (await res.json()) as {
-          highlightId: string;
-          explanation: ExplanationRecord;
-          cached: boolean;
-        };
-
-        if (controller.signal.aborted) return;
-        setImageStatus('ready');
-        setImageRecord(payload.explanation);
-        setImageCached(Boolean(payload.cached));
-        setActiveContext((prev) =>
-          prev ? { ...prev, highlightId: payload.highlightId } : prev,
-        );
-        void refreshHighlights();
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setImageStatus('error');
-        setImageError(err instanceof Error ? err.message : 'Failed to generate visual.');
-      }
-    },
-    [doc.id, refreshHighlights],
-  );
-
-  const handleOpenSavedHighlight = useCallback(
-    (saved: HighlightWithExplanations) => {
-      abortAll();
-      setPopoverSelection(null);
-      if (saved.section !== pageNumber && saved.section >= 1 && saved.section <= numPages) {
-        goToPage(saved.section);
-      }
-      setDrawerOpen(true);
-      setActiveContext({
-        highlightId: saved.id,
-        locator: {
-          section: saved.section,
-          exact: saved.exact,
-          prefix: saved.prefix,
-          suffix: saved.suffix,
-        },
-        surroundingContext: saved.surroundingContext,
+        pdfDocRef.current = pdf;
+        setNumPages(pdf.numPages);
+        setPageNumber((prev) => Math.min(Math.max(1, prev), pdf.numPages));
+        setPdfLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setPdfError(err instanceof Error ? err.message : 'Failed to load PDF document.');
+        setPdfLoading(false);
       });
 
-      const savedText = saved.explanations.find((e) => e.modality === 'text');
-      if (savedText) {
-        if (
-          savedText.variant === 'simple' ||
-          savedText.variant === 'standard' ||
-          savedText.variant === 'technical'
-        ) {
-          setLevel(savedText.variant);
-        }
-        setTextStatus('ready');
-        setTextContent(savedText.contentMd || '');
-        setTextCached(true);
-        setTextError(null);
-      } else {
-        setTextStatus('idle');
-        setTextContent('');
-        setTextCached(false);
-        setTextError(null);
-      }
+    return () => {
+      cancelled = true;
+      renderTaskRef.current?.cancel();
+      textLayerInstanceRef.current?.cancel();
+      pdfDocRef.current = null;
+      void loadingTask.destroy();
+    };
+  }, [doc.id, doc.pageCount, doc.toc.length]);
 
-      const savedImage = saved.explanations.find((e) => e.modality === 'image');
-      if (savedImage) {
-        if (
-          savedImage.variant === 'diagram' ||
-          savedImage.variant === 'metaphor' ||
-          savedImage.variant === 'illustration'
-        ) {
-          setStyle(savedImage.variant);
-        }
-        setImageStatus('ready');
-        setImageRecord(savedImage);
-        setImageCached(true);
-        setImageError(null);
-      } else {
-        setImageStatus('idle');
-        setImageRecord(null);
-        setImageCached(false);
-        setImageError(null);
-      }
+  useEffect(() => {
+    const pdf = pdfDocRef.current;
+    const canvas = canvasRef.current;
+    const textLayerEl = textLayerRef.current;
+    const stageEl = pageStageRef.current;
+    if (!pdf || !canvas || !textLayerEl || !stageEl || pdfLoading) return;
 
-      setMessages(saved.messages);
-      setFollowupStatus('idle');
-      setFollowupDraftText('');
-      setFollowupError(null);
-    },
-    [abortAll, pageNumber, numPages, goToPage],
-  );
+    let cancelled = false;
+
+    const renderPage = async () => {
+      renderTaskRef.current?.cancel();
+      renderTaskRef.current = null;
+      textLayerInstanceRef.current?.cancel();
+      textLayerInstanceRef.current = null;
+      await renderInFlightRef.current.catch(() => {});
+      if (cancelled) return;
+
+      try {
+        const page = await pdf.getPage(pageNumber);
+        if (cancelled) {
+          page.cleanup();
+          return;
+        }
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        let scale: number = typeof zoom === 'number' ? zoom : 1;
+        if (zoom === 'fit') {
+          const availableWidth = Math.max(
+            280,
+            (effectiveFitWidth || viewportHostRef.current?.clientWidth || 720) - 24,
+          );
+          scale = Math.min(2, Math.max(0.5, availableWidth / baseViewport.width));
+        }
+
+        const cssViewport = page.getViewport({ scale });
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const renderViewport = page.getViewport({ scale: scale * dpr });
+
+        const textContent = await page.getTextContent();
+        if (cancelled) {
+          page.cleanup();
+          return;
+        }
+
+        canvas.width = Math.floor(renderViewport.width);
+        canvas.height = Math.floor(renderViewport.height);
+        canvas.style.width = `${cssViewport.width}px`;
+        canvas.style.height = `${cssViewport.height}px`;
+        canvas.getContext('2d')?.setTransform(1, 0, 0, 1, 0, 0);
+
+        stageEl.style.width = `${cssViewport.width}px`;
+        stageEl.style.height = `${cssViewport.height}px`;
+        stageEl.style.setProperty('--scale-factor', String(scale));
+        stageEl.style.setProperty('--total-scale-factor', String(scale));
+
+        textLayerEl.innerHTML = '';
+        textLayerEl.style.width = `${cssViewport.width}px`;
+        textLayerEl.style.height = `${cssViewport.height}px`;
+        textLayerEl.style.setProperty('--scale-factor', String(scale));
+        textLayerEl.style.setProperty('--total-scale-factor', String(scale));
+
+        const pagePlain = textContent.items
+          .map((item) => ('str' in item && typeof item.str === 'string' ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        pageTextCacheRef.current.set(pageNumber, pagePlain);
+
+        const renderTask = page.render({ canvas, viewport: renderViewport });
+        renderTaskRef.current = renderTask;
+        const safeCanvasPromise = renderTask.promise.catch((err: unknown) => {
+          if (err instanceof Error && err.name === 'RenderingCancelledException') return;
+          throw err;
+        });
+
+        const textLayer = new pdfjsLib.TextLayer({
+          textContentSource: textContent,
+          container: textLayerEl,
+          viewport: cssViewport,
+        });
+        textLayerInstanceRef.current = textLayer;
+        const safeTextPromise = textLayer.render().catch((err: unknown) => {
+          if (
+            err instanceof Error &&
+            (err.name === 'AbortException' || err.name === 'RenderingCancelledException')
+          ) {
+            return;
+          }
+          throw err;
+        });
+
+        const combined = Promise.all([safeCanvasPromise, safeTextPromise]).then(() => {});
+        renderInFlightRef.current = combined.catch(() => {});
+        await combined;
+        page.cleanup();
+
+        if (!cancelled) {
+          setPageRenderVersion((v) => v + 1);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        if (
+          err instanceof Error &&
+          (err.name === 'RenderingCancelledException' || err.name === 'AbortException')
+        ) {
+          return;
+        }
+        console.error('PDF page render error:', err);
+      }
+    };
+
+    void renderPage();
+
+    return () => {
+      cancelled = true;
+      renderTaskRef.current?.cancel();
+      textLayerInstanceRef.current?.cancel();
+    };
+  }, [pageNumber, zoom, effectiveFitWidth, pdfLoading]);
+
+  const pageHighlights = companion.highlights.filter((h) => h.section === pageNumber);
+
+  const recomputeOverlays = useCallback(() => {
+    if (!textLayerRef.current || !pageStageRef.current) {
+      setOverlays([]);
+      return;
+    }
+    const matching = companion.highlights.filter((h) => h.section === pageNumber);
+    setOverlays(computeHighlightOverlays(textLayerRef.current, pageStageRef.current, matching));
+  }, [companion.highlights, pageNumber]);
+
+  useLayoutEffect(() => {
+    recomputeOverlays();
+  }, [
+    recomputeOverlays,
+    pageRenderVersion,
+    companion.drawerOpen,
+    companion.drawerWidth,
+    showSidebar,
+    zoom,
+  ]);
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goToPage(pageNumber - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goToPage(pageNumber + 1);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [pageNumber, goToPage]);
 
   const handleSelectionComplete = useCallback(() => {
     if (!textLayerRef.current) return;
-    const selection = window.getSelection();
-    const extracted = extractSelectionEvent(textLayerRef.current, selection, pageNumber);
-    if (extracted) {
-      setPopoverSelection(extracted);
-    } else {
-      setPopoverSelection(null);
-    }
-  }, [pageNumber]);
+    const extracted = extractSelectionEvent(
+      textLayerRef.current,
+      window.getSelection(),
+      pageNumber,
+    );
+    companion.setPopoverSelection(extracted);
+  }, [pageNumber, companion]);
 
   const handleStageClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -737,147 +453,14 @@ export function PdfReader({
           (r) => x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height,
         );
         if (hit) {
-          const found = highlights.find((h) => h.id === item.highlightId);
-          if (found) {
-            handleOpenSavedHighlight(found);
-          }
+          const found = companion.highlights.find((h) => h.id === item.highlightId);
+          if (found) companion.openSavedHighlight(found);
           return;
         }
       }
     },
-    [overlays, highlights, handleOpenSavedHighlight],
+    [overlays, companion],
   );
-
-  const handlePopoverAction = useCallback(
-    (action: ExplanationAction) => {
-      if (!popoverSelection) return;
-      const baseSelection = popoverSelection;
-
-      abortAll();
-      setPopoverSelection(null);
-      setDrawerOpen(true);
-      setMessages([]);
-      setFollowupStatus('idle');
-      setFollowupDraftText('');
-      setFollowupError(null);
-      setTextStatus('idle');
-      setTextContent('');
-      setTextCached(false);
-      setTextError(null);
-      setImageStatus('idle');
-      setImageRecord(null);
-      setImageCached(false);
-      setImageError(null);
-
-      window.getSelection()?.removeAllRanges();
-
-      const startActions = async () => {
-        const enrichedContext = await buildEnrichedContext(baseSelection);
-        const ctx: ActiveContext = {
-          highlightId: null,
-          locator: baseSelection.locator,
-          surroundingContext: enrichedContext,
-        };
-        setActiveContext(ctx);
-        if (action === 'explain' || action === 'both') {
-          void runTextExplain(ctx, level);
-        }
-        if (action === 'visualize' || action === 'both') {
-          void runImageExplain(ctx, style, false);
-        }
-      };
-
-      void startActions();
-    },
-    [popoverSelection, abortAll, buildEnrichedContext, runTextExplain, runImageExplain, level, style],
-  );
-
-  const handleAskFollowup = useCallback(
-    async (question: string) => {
-      if (!activeContext?.highlightId) return;
-      followupAbortRef.current?.abort();
-      const controller = new AbortController();
-      followupAbortRef.current = controller;
-
-      setFollowupStatus('streaming');
-      setFollowupDraftText('');
-      setFollowupError(null);
-
-      try {
-        const res = await fetch('/api/explain/text/followup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            highlightId: activeContext.highlightId,
-            question,
-          }),
-        });
-
-        if (!res.ok) {
-          throw new Error(await readError(res, 'Failed to send follow-up'));
-        }
-
-        let streamed = '';
-        await consumeSseStream(
-          res,
-          (evt) => {
-            if (evt.event === 'meta') {
-              const payload = JSON.parse(evt.data) as { userMessage?: ExplanationMessage };
-              if (payload.userMessage) {
-                setMessages((prev) => [...prev, payload.userMessage!]);
-              }
-            } else if (evt.event === 'chunk') {
-              const payload = JSON.parse(evt.data) as { text?: string };
-              if (payload.text) {
-                streamed += payload.text;
-                setFollowupDraftText(streamed);
-              }
-            } else if (evt.event === 'done') {
-              const payload = JSON.parse(evt.data) as {
-                userMessage?: ExplanationMessage;
-                assistantMessage?: ExplanationMessage;
-              };
-              setMessages((prev) => {
-                const withoutPending = prev.filter((m) => !m.id.startsWith('pending-'));
-                const next = [...withoutPending];
-                if (payload.userMessage) next.push(payload.userMessage);
-                if (payload.assistantMessage) next.push(payload.assistantMessage);
-                return next;
-              });
-              setFollowupDraftText('');
-              setFollowupStatus('ready');
-              void refreshHighlights();
-            } else if (evt.event === 'error') {
-              const payload = JSON.parse(evt.data) as { error?: string };
-              throw new Error(payload.error || 'Follow-up stream error.');
-            }
-          },
-          controller.signal,
-        );
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setMessages((prev) => prev.filter((m) => !m.id.startsWith('pending-')));
-        setFollowupStatus('error');
-        setFollowupDraftText('');
-        setFollowupError(err instanceof Error ? err.message : 'Failed to answer follow-up.');
-      }
-    },
-    [activeContext?.highlightId, refreshHighlights],
-  );
-
-  const handleDeleteHighlight = useCallback(async () => {
-    if (!activeContext?.highlightId) return;
-    const id = activeContext.highlightId;
-    const res = await fetch(`/api/highlights/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      throw new Error(await readError(res, 'Failed to delete highlight'));
-    }
-    abortAll();
-    setHighlights((prev) => prev.filter((h) => h.id !== id));
-    setDrawerOpen(false);
-    setActiveContext(null);
-  }, [activeContext?.highlightId, abortAll]);
 
   const handlePageJumpSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -897,7 +480,7 @@ export function PdfReader({
             <button
               type="button"
               onClick={() => {
-                abortAll();
+                companion.abortAll();
                 onBack();
               }}
               className="reader-btn inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
@@ -911,9 +494,9 @@ export function PdfReader({
               </p>
               <p className="reader-muted text-[11px] uppercase tracking-wider">
                 PDF
-                {highlights.length > 0 && (
+                {companion.highlights.length > 0 && (
                   <span className="hidden sm:inline">
-                    {` · ${highlights.length} highlight${highlights.length === 1 ? '' : 's'}`}
+                    {` · ${companion.highlights.length} highlight${companion.highlights.length === 1 ? '' : 's'}`}
                   </span>
                 )}
               </p>
@@ -921,7 +504,7 @@ export function PdfReader({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {(doc.toc.length > 0 || highlights.length > 0) && (
+            {(doc.toc.length > 0 || companion.highlights.length > 0) && (
               <button
                 type="button"
                 onClick={() => setShowSidebar((prev) => !prev)}
@@ -933,7 +516,6 @@ export function PdfReader({
               </button>
             )}
 
-            {/* Page navigation */}
             <div className="reader-btn-group flex items-center rounded-lg border p-0.5 text-xs">
               <button
                 type="button"
@@ -967,7 +549,7 @@ export function PdfReader({
               </button>
             </div>
 
-            {/* Zoom selector */}
+            {/* Clean single-caret native zoom select */}
             <select
               aria-label="Zoom level"
               value={String(zoom)}
@@ -975,7 +557,7 @@ export function PdfReader({
                 const raw = e.target.value;
                 setZoom(raw === 'fit' ? 'fit' : (Number(raw) as ZoomMode));
               }}
-              className="reader-btn hidden h-8 shrink-0 whitespace-nowrap rounded-lg border bg-transparent px-2 text-xs font-medium sm:block"
+              className="reader-btn hidden h-8 min-w-[104px] whitespace-nowrap rounded-lg border bg-transparent px-2.5 text-xs font-medium focus:outline-none sm:block"
             >
               {ZOOM_PRESETS.map((preset) => (
                 <option key={String(preset.value)} value={String(preset.value)}>
@@ -983,6 +565,15 @@ export function PdfReader({
                 </option>
               ))}
             </select>
+
+            <a
+              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
+              aria-label="Export Markdown notes"
+              title="Export Markdown study pack"
+              className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </a>
 
             <div
               className="reader-btn-group hidden items-center rounded-lg border p-0.5 sm:flex"
@@ -1013,8 +604,11 @@ export function PdfReader({
       </header>
 
       <div className="flex flex-1">
-        {showSidebar && (doc.toc.length > 0 || highlights.length > 0) && (
-          <aside aria-label="Contents and highlights" className="hidden w-60 shrink-0 border-r border-[var(--reader-border)] lg:block">
+        {showSidebar && (doc.toc.length > 0 || companion.highlights.length > 0) && (
+          <aside
+            aria-label="Contents and highlights"
+            className="hidden w-60 shrink-0 border-r border-[var(--reader-border)] lg:block"
+          >
             <div className="sticky top-[57px] flex h-[calc(100vh-57px)] flex-col p-3">
               <div className="reader-btn-group mb-3 grid grid-cols-2 rounded-lg border p-0.5 text-xs">
                 <button
@@ -1033,7 +627,7 @@ export function PdfReader({
                     sidebarTab === 'highlights' ? 'bg-[var(--color-accent)] text-stone-950' : 'reader-muted'
                   }`}
                 >
-                  Notes ({highlights.length})
+                  Notes ({companion.highlights.length})
                 </button>
               </div>
               <div className="flex-1 overflow-y-auto pr-1">
@@ -1062,13 +656,13 @@ export function PdfReader({
                   ) : (
                     <p className="reader-muted px-2 py-4 text-xs">No PDF outline available.</p>
                   )
-                ) : highlights.length > 0 ? (
+                ) : companion.highlights.length > 0 ? (
                   <div className="space-y-2">
-                    {highlights.map((h) => (
+                    {companion.highlights.map((h) => (
                       <button
                         key={h.id}
                         type="button"
-                        onClick={() => handleOpenSavedHighlight(h)}
+                        onClick={() => companion.openSavedHighlight(h)}
                         className="block w-full rounded-lg border border-[var(--reader-border)] p-2.5 text-left text-xs hover:bg-black/5"
                       >
                         <p className="line-clamp-2 font-serif leading-snug">{h.exact}</p>
@@ -1111,8 +705,6 @@ export function PdfReader({
                 className="pdf-page-stage relative overflow-hidden rounded-sm bg-white shadow-md"
               >
                 <canvas ref={canvasRef} className="pdf-canvas block" />
-
-                {/* Non-mutating highlight overlay bands */}
                 <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-10">
                   {overlays.map((item) =>
                     item.rects.map((rect, idx) => (
@@ -1126,7 +718,7 @@ export function PdfReader({
                           height: `${rect.height}px`,
                         }}
                         className={`absolute rounded-[2px] ${
-                          activeContext?.highlightId === item.highlightId && drawerOpen
+                          companion.activeContext?.highlightId === item.highlightId && companion.drawerOpen
                             ? 'bg-[var(--color-accent)]/45'
                             : 'bg-[var(--color-accent)]/25'
                         }`}
@@ -1134,8 +726,6 @@ export function PdfReader({
                     )),
                   )}
                 </div>
-
-                {/* Selectable PDF.js TextLayer aligned cleanly over canvas */}
                 <div
                   ref={textLayerRef}
                   onMouseUp={handleSelectionComplete}
@@ -1156,64 +746,47 @@ export function PdfReader({
         </main>
 
         <ExplanationDrawer
-          open={drawerOpen}
-          drawerWidth={drawerWidth}
-          onResizeWidth={setDrawerWidth}
-          onClose={() => {
-            abortAll();
-            setDrawerOpen(false);
-          }}
+          open={companion.drawerOpen}
+          drawerWidth={companion.drawerWidth}
+          onResizeWidth={companion.setDrawerWidth}
+          onClose={companion.closeDrawer}
           aiConfigured={aiConfigured}
-          selectionText={activeContext?.locator.exact ?? ''}
-          highlightId={activeContext?.highlightId ?? null}
-          level={level}
-          onLevelChange={(next) => {
-            setLevel(next);
-            if (activeContext) void runTextExplain(activeContext, next);
-          }}
-          textStatus={textStatus}
-          textContent={textContent}
-          textCached={textCached}
-          textError={textError}
-          onRetryText={() => activeContext && void runTextExplain(activeContext, level)}
-          onStopText={() => {
-            textAbortRef.current?.abort();
-            setTextStatus(textContent ? 'ready' : 'idle');
-          }}
-          style={style}
-          onStyleChange={(next) => {
-            setStyle(next);
-            if (activeContext) void runImageExplain(activeContext, next, false);
-          }}
-          imageStatus={imageStatus}
-          imageRecord={imageRecord}
-          imageCached={imageCached}
-          imageError={imageError}
-          onRetryImage={() => activeContext && void runImageExplain(activeContext, style, false)}
-          onRegenerateImage={() => activeContext && void runImageExplain(activeContext, style, true)}
-          onStopImage={() => {
-            imageAbortRef.current?.abort();
-            setImageStatus(imageRecord ? 'ready' : 'idle');
-          }}
-          messages={messages}
-          followupStatus={followupStatus}
-          followupDraftText={followupDraftText}
-          followupError={followupError}
-          onAskFollowup={(q) => void handleAskFollowup(q)}
-          onStopFollowup={() => {
-            followupAbortRef.current?.abort();
-            setFollowupStatus('idle');
-            setFollowupDraftText('');
-          }}
-          onDeleteHighlight={handleDeleteHighlight}
+          selectionText={companion.activeContext?.locator.exact ?? ''}
+          highlightId={companion.activeContext?.highlightId ?? null}
+          level={companion.level}
+          onLevelChange={companion.handleLevelChange}
+          textStatus={companion.textStatus}
+          textContent={companion.textContent}
+          textCached={companion.textCached}
+          textError={companion.textError}
+          onRetryText={companion.retryText}
+          onStopText={companion.stopText}
+          style={companion.style}
+          onStyleChange={companion.handleStyleChange}
+          imageStatus={companion.imageStatus}
+          imageRecord={companion.imageRecord}
+          imageCached={companion.imageCached}
+          imageError={companion.imageError}
+          onRetryImage={companion.retryImage}
+          onRegenerateImage={companion.regenerateImage}
+          onStopImage={companion.stopImage}
+          messages={companion.messages}
+          followupStatus={companion.followupStatus}
+          followupDraftText={companion.followupDraftText}
+          followupError={companion.followupError}
+          onAskFollowup={(q) => void companion.askFollowup(q)}
+          onStopFollowup={companion.stopFollowup}
+          onDeleteHighlight={companion.deleteActiveHighlight}
         />
       </div>
 
       <SelectionPopover
-        selection={popoverSelection}
-        onAction={handlePopoverAction}
+        selection={companion.popoverSelection}
+        onAction={(action) =>
+          companion.triggerActionFromPopover(action, () => window.getSelection()?.removeAllRanges())
+        }
         onDismiss={() => {
-          setPopoverSelection(null);
+          companion.setPopoverSelection(null);
           window.getSelection()?.removeAllRanges();
         }}
       />

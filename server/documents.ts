@@ -4,11 +4,14 @@ import multer from 'multer';
 import { z } from 'zod';
 import { MAX_UPLOAD_BYTES, type DocumentFormat, type TocEntry } from '../shared/types.ts';
 import type { DatabaseService } from './db.ts';
+import { EpubParseError, inspectEpubBuffer } from './epub.ts';
+import { formatStudyPackMarkdown, safeExportFilename } from './export.ts';
 import { inspectPdfBuffer, PdfParseError } from './pdf.ts';
 import {
   isValidUuid,
   resolveSupportedUploadFormat,
   UploadValidationError,
+  validateEpubUpload,
   validatePdfUpload,
   validateTextUpload,
 } from './security.ts';
@@ -56,7 +59,7 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       return;
     }
 
-    let format: Extract<DocumentFormat, 'txt' | 'md' | 'pdf'>;
+    let format: DocumentFormat;
     let sha256: string;
     let byteSize: number;
     let title: string;
@@ -73,13 +76,9 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
         sha256 = precheck.sha256;
         byteSize = precheck.byteSize;
 
-        // Deduplicate identical PDFs before parsing.
         const existingPdf = db.getDocumentBySha256(sha256);
         if (existingPdf) {
-          res.status(200).json({
-            document: existingPdf,
-            deduplicated: true,
-          });
+          res.status(200).json({ document: existingPdf, deduplicated: true });
           return;
         }
 
@@ -88,6 +87,23 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
         author = parsed.author;
         pageCount = parsed.pageCount;
         needsOcr = parsed.needsOcr;
+        toc = parsed.toc;
+      } else if (format === 'epub') {
+        const precheck = validateEpubUpload(file.originalname, file.buffer);
+        sha256 = precheck.sha256;
+        byteSize = precheck.byteSize;
+
+        const existingEpub = db.getDocumentBySha256(sha256);
+        if (existingEpub) {
+          res.status(200).json({ document: existingEpub, deduplicated: true });
+          return;
+        }
+
+        const parsed = await inspectEpubBuffer(file.buffer, file.originalname);
+        title = parsed.title;
+        author = parsed.author;
+        pageCount = parsed.pageCount;
+        needsOcr = false;
         toc = parsed.toc;
       } else {
         const validated = validateTextUpload(file.originalname, file.buffer);
@@ -98,15 +114,16 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
 
         const existingText = db.getDocumentBySha256(sha256);
         if (existingText) {
-          res.status(200).json({
-            document: existingText,
-            deduplicated: true,
-          });
+          res.status(200).json({ document: existingText, deduplicated: true });
           return;
         }
       }
     } catch (err) {
-      if (err instanceof UploadValidationError || err instanceof PdfParseError) {
+      if (
+        err instanceof UploadValidationError ||
+        err instanceof PdfParseError ||
+        err instanceof EpubParseError
+      ) {
         res.status(err.status).json({ error: err.message });
         return;
       }
@@ -194,6 +211,29 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
     res.json({ highlights: db.listHighlightsForDocument(id) });
   });
 
+  router.get('/:id/export.md', (req, res) => {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      res.status(400).json({ error: 'Invalid document id.' });
+      return;
+    }
+
+    const document = db.getDocumentById(id);
+    if (!document) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const highlights = db.listHighlightsForDocument(id);
+    const markdown = formatStudyPackMarkdown(document, highlights);
+    const filename = safeExportFilename(document.title);
+
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(200).send(markdown);
+  });
+
   router.get('/:id/file', (req, res) => {
     const { id } = req.params;
     if (!isValidUuid(id)) {
@@ -207,24 +247,19 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       return;
     }
 
-    if (document.format !== 'txt' && document.format !== 'md' && document.format !== 'pdf') {
-      res.status(400).json({
-        error: `Document format "${document.format}" is not yet supported for streaming.`,
-      });
-      return;
-    }
-
     if (!storage.exists(document.storageKey)) {
       res.status(404).json({ error: 'Stored document file is missing.' });
       return;
     }
 
-    if (document.format === 'pdf') {
+    if (document.format === 'pdf' || document.format === 'epub') {
       const absPath = storage.resolveSafePath(document.storageKey);
+      const mimeType =
+        document.format === 'pdf' ? 'application/pdf' : 'application/epub+zip';
       res.sendFile(absPath, {
         acceptRanges: true,
         headers: {
-          'Content-Type': 'application/pdf',
+          'Content-Type': mimeType,
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store',
         },
@@ -275,6 +310,8 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
     let nextSection = parsed.data.section;
     if (existing.format === 'pdf' && existing.pageCount && existing.pageCount > 0) {
       nextSection = Math.min(Math.max(1, nextSection), existing.pageCount);
+    } else if (existing.format === 'epub' && existing.pageCount && existing.pageCount > 0) {
+      nextSection = Math.min(Math.max(0, nextSection), existing.pageCount - 1);
     }
 
     const updated = db.updateDocumentProgress(id, nextSection);

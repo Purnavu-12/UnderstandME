@@ -36,12 +36,27 @@ export interface ValidatedPdfPrecheck {
   byteSize: number;
 }
 
+export interface ValidatedEpubPrecheck {
+  format: 'epub';
+  sha256: string;
+  byteSize: number;
+}
+
 export function isValidUuid(value: string): boolean {
   return UUID_RE.test(value);
 }
 
 export function computeSha256(buffer: Buffer): string {
   return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+export function hasZipMagicBytes(buffer: Buffer): boolean {
+  if (!buffer || buffer.byteLength < 4) return false;
+  const isLocalFile =
+    buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
+  const isEmptyArchive =
+    buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x05 && buffer[3] === 0x06;
+  return isLocalFile || isEmptyArchive;
 }
 
 export function hasPdfMagicBytes(buffer: Buffer): boolean {
@@ -129,29 +144,43 @@ export function deriveTitle(
   return sanitizeFilenameStem(originalName);
 }
 
-export function resolveSupportedUploadFormat(
-  originalName: string,
-): Extract<DocumentFormat, 'txt' | 'md' | 'pdf'> {
+export function resolveSupportedUploadFormat(originalName: string): DocumentFormat {
   const ext = path.extname(originalName || '').toLowerCase();
   if (ext === '.txt') return 'txt';
   if (ext === '.md' || ext === '.markdown') return 'md';
   if (ext === '.pdf') return 'pdf';
-  if (ext === '.epub') {
-    throw new UploadValidationError(
-      'EPUB uploads are supported in M4. M3 currently accepts .txt, .md, and .pdf files.',
-    );
-  }
+  if (ext === '.epub') return 'epub';
   throw new UploadValidationError(
-    `Unsupported file type "${ext || 'unknown'}". M3 currently accepts .txt, .md, and .pdf files.`,
+    `Unsupported file type "${ext || 'unknown'}". Supported formats: .txt, .md, .pdf, and .epub.`,
   );
 }
 
 export function resolveUploadFormat(originalName: string): Extract<DocumentFormat, 'txt' | 'md'> {
   const format = resolveSupportedUploadFormat(originalName);
-  if (format === 'pdf') {
-    throw new UploadValidationError('Use validatePdfUpload for PDF files.');
+  if (format === 'pdf' || format === 'epub') {
+    throw new UploadValidationError(`Use dedicated validator for ${format.toUpperCase()} files.`);
   }
   return format;
+}
+
+export function validateEpubUpload(originalName: string, buffer: Buffer): ValidatedEpubPrecheck {
+  if (!buffer || buffer.byteLength === 0) {
+    throw new UploadValidationError('Uploaded file is empty.');
+  }
+  if (buffer.byteLength > MAX_UPLOAD_BYTES) {
+    throw new UploadValidationError('Uploaded file exceeds the 25 MB limit.', 413);
+  }
+  if (path.extname(originalName || '').toLowerCase() !== '.epub') {
+    throw new UploadValidationError('File must have an .epub extension.');
+  }
+  if (!hasZipMagicBytes(buffer)) {
+    throw new UploadValidationError('Invalid EPUB file: missing ZIP archive header.');
+  }
+  return {
+    format: 'epub',
+    sha256: computeSha256(buffer),
+    byteSize: buffer.byteLength,
+  };
 }
 
 export function validatePdfUpload(originalName: string, buffer: Buffer): ValidatedPdfPrecheck {

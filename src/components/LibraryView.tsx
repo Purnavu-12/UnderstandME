@@ -176,7 +176,7 @@ export function LibraryView({
             .
           </h1>
           <p className="mt-4 text-base leading-7 text-[var(--color-muted)]">
-            Import local plain text, Markdown, or PDF documents into your private library. Files stay in{' '}
+            Import local plain text, Markdown, PDF, or EPUB documents into your private library. Files stay in{' '}
             <code className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs">data/</code> and index into built-in
             SQLite—no accounts and no background AI calls.
           </p>
@@ -198,18 +198,18 @@ export function LibraryView({
           >
             <Upload className="h-6 w-6 text-[var(--color-muted)]" />
             <p className="mt-3 text-sm font-medium text-[var(--color-ink)]">
-              {isUploading ? 'Uploading document…' : 'Drop a .txt, .md, or .pdf file here'}
+              {isUploading ? 'Uploading document…' : 'Drop a .txt, .md, .pdf, or .epub file here'}
             </p>
             <p className="mt-1 text-xs text-[var(--color-muted)]">
-              UTF-8 .txt / .md or .pdf · up to 25 MB · SHA-256 deduplicated (EPUB in M4)
+              UTF-8 .txt / .md, .pdf, or .epub · up to 25 MB · SHA-256 deduplicated
             </p>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".txt,.md,.markdown,.pdf"
+              accept=".txt,.md,.markdown,.pdf,.epub"
               onChange={handleInputChange}
               className="sr-only"
-              aria-label="Choose a text, Markdown, or PDF file"
+              aria-label="Choose a text, Markdown, PDF, or EPUB file"
             />
             <button
               type="button"
@@ -292,14 +292,20 @@ export function LibraryView({
                       </div>
                       <p className="mt-1 text-xs text-[var(--color-muted)]">
                         {formatBytes(doc.byteSize)}
-                        {doc.pageCount ? ` · ${doc.pageCount} page${doc.pageCount === 1 ? '' : 's'}` : ''}
+                        {doc.pageCount
+                          ? doc.format === 'epub'
+                            ? ` · ${doc.pageCount} chapter${doc.pageCount === 1 ? '' : 's'}`
+                            : ` · ${doc.pageCount} page${doc.pageCount === 1 ? '' : 's'}`
+                          : ''}
                         {` · Added ${formatDate(doc.createdAt)}`}
                         {doc.lastOpenedAt ? ` · Opened ${formatDate(doc.lastOpenedAt)}` : ''}
-                        {doc.progressSection > 0
-                          ? doc.format === 'pdf'
-                            ? ` · Page ${doc.progressSection}`
-                            : ` · Section ${doc.progressSection}`
-                          : ''}
+                        {doc.format === 'pdf' && doc.progressSection > 0
+                          ? ` · Page ${doc.progressSection}`
+                          : doc.format === 'epub' && doc.progressSection > 0
+                            ? ` · Chapter ${doc.progressSection + 1}`
+                            : doc.progressSection > 0
+                              ? ` · Section ${doc.progressSection}`
+                              : ''}
                       </p>
                     </button>
 

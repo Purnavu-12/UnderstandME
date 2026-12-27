@@ -1,0 +1,732 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { FoliateViewElement } from 'foliate-js/view.js';
+import {
+  ArrowLeft,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  List,
+  Minus,
+  Moon,
+  Plus,
+  Sun,
+} from 'lucide-react';
+import type {
+  DocumentRecord,
+  HighlightWithExplanations,
+  ReadingTheme,
+} from '../../shared/types.ts';
+import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
+import { computeHighlightOverlays } from '../lib/highlight-overlay.ts';
+import { extractSelectionEvent } from '../lib/selection.ts';
+import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { SelectionPopover } from './SelectionPopover.tsx';
+
+interface EpubReaderProps {
+  document: DocumentRecord;
+  aiConfigured: boolean;
+  onBack: () => void;
+  onProgressChange: (sectionIndex: number) => void;
+}
+
+const THEME_STORAGE_KEY = 'understandme.theme';
+const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
+const MIN_FONT_SIZE = 15;
+const MAX_FONT_SIZE = 24;
+
+function loadTheme(): ReadingTheme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'sepia' || saved === 'dark') {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'light';
+}
+
+function loadFontSize(): number {
+  try {
+    const saved = Number(localStorage.getItem(FONT_SIZE_STORAGE_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_FONT_SIZE && saved <= MAX_FONT_SIZE) {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 18;
+}
+
+function buildChapterStyles(theme: ReadingTheme, fontSize: number): string {
+  const palette =
+    theme === 'dark'
+      ? { bg: '#161614', ink: '#eceae2', muted: '#a19e92', border: '#2e2d29' }
+      : theme === 'sepia'
+        ? { bg: '#f4ecd8', ink: '#3b2f1e', muted: '#6f5e46', border: '#dcd0b4' }
+        : { bg: '#faf9f6', ink: '#1f1f1b', muted: '#5c5b52', border: '#e4e1d8' };
+
+  return `
+    html, body {
+      background-color: ${palette.bg} !important;
+      color: ${palette.ink} !important;
+      font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif !important;
+      font-size: ${fontSize}px !important;
+      line-height: 1.65 !important;
+      text-align: left !important;
+    }
+    body {
+      max-width: 68ch !important;
+      margin: 0 auto !important;
+      padding: 2rem 1.5rem 4rem !important;
+      box-sizing: border-box !important;
+    }
+    h1, h2, h3, h4, h5, h6 {
+      line-height: 1.25 !important;
+      color: ${palette.ink} !important;
+    }
+    p { margin-bottom: 1em !important; }
+    blockquote {
+      border-left: 3px solid #fae125 !important;
+      padding-left: 1em !important;
+      color: ${palette.muted} !important;
+    }
+    a { color: inherit !important; text-decoration-color: #fae125 !important; }
+    ::selection { background: rgba(250, 225, 37, 0.55) !important; color: #1f1f1b !important; }
+    [data-understandme-band="1"] {
+      position: absolute;
+      border-radius: 2px;
+      background: rgba(250, 225, 37, 0.28);
+      pointer-events: none;
+    }
+    [data-understandme-band="active"] {
+      position: absolute;
+      border-radius: 2px;
+      background: rgba(250, 225, 37, 0.48);
+      pointer-events: none;
+    }
+  `;
+}
+
+function getIframeRect(chapterDoc: Document): { left: number; top: number } {
+  const frameEl = chapterDoc.defaultView?.frameElement;
+  if (!frameEl) return { left: 0, top: 0 };
+  const rect = frameEl.getBoundingClientRect();
+  return { left: rect.left, top: rect.top };
+}
+
+function renderChapterHighlights(
+  chapterDoc: Document,
+  sectionIndex: number,
+  highlights: HighlightWithExplanations[],
+  activeHighlightId: string | null,
+): void {
+  if (!chapterDoc.body) return;
+  let host = chapterDoc.getElementById('understandme-highlight-layer');
+  if (!host) {
+    host = chapterDoc.createElement('div');
+    host.id = 'understandme-highlight-layer';
+    host.setAttribute('aria-hidden', 'true');
+    Object.assign(host.style, {
+      position: 'absolute',
+      top: '0',
+      left: '0',
+      right: '0',
+      bottom: '0',
+      pointerEvents: 'none',
+      zIndex: '0',
+    });
+    chapterDoc.body.style.position = 'relative';
+    chapterDoc.body.appendChild(host);
+  }
+
+  host.innerHTML = '';
+  const matching = highlights.filter((h) => h.section === sectionIndex);
+  if (matching.length === 0) return;
+
+  const items = computeHighlightOverlays(chapterDoc.body, host, matching);
+  for (const item of items) {
+    const isActive = item.highlightId === activeHighlightId;
+    for (const rect of item.rects) {
+      const band = chapterDoc.createElement('span');
+      band.setAttribute('data-understandme-band', isActive ? 'active' : '1');
+      band.setAttribute('data-highlight-id', item.highlightId);
+      band.style.top = `${rect.top}px`;
+      band.style.left = `${rect.left}px`;
+      band.style.width = `${rect.width}px`;
+      band.style.height = `${rect.height}px`;
+      host.appendChild(band);
+    }
+  }
+}
+
+export function EpubReader({
+  document: doc,
+  aiConfigured,
+  onBack,
+  onProgressChange,
+}: EpubReaderProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<FoliateViewElement | null>(null);
+  const loadedDocsRef = useRef<Map<number, Document>>(new Map());
+  const activeDocRef = useRef<Document | null>(null);
+  const sectionCount = doc.pageCount ?? Math.max(1, doc.toc.length);
+
+  const [theme, setTheme] = useState<ReadingTheme>(loadTheme);
+  const [fontSize, setFontSize] = useState<number>(loadFontSize);
+  const [showSidebar, setShowSidebar] = useState(doc.toc.length > 0);
+  const [sidebarTab, setSidebarTab] = useState<'toc' | 'highlights'>(
+    doc.toc.length > 0 ? 'toc' : 'highlights',
+  );
+  const [sectionIndex, setSectionIndex] = useState<number>(Math.max(0, doc.progressSection));
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const goToSection = useCallback(
+    (targetIndex: number) => {
+      const clamped = Math.max(0, Math.min(targetIndex, Math.max(0, sectionCount - 1)));
+      setSectionIndex(clamped);
+      onProgressChange(clamped);
+      const view = viewRef.current;
+      if (view) {
+        void view.goTo(clamped);
+      }
+    },
+    [sectionCount, onProgressChange],
+  );
+
+  const companion = usePassageCompanion({
+    documentId: doc.id,
+    onNavigateToHighlightSection: (sec) => {
+      if (sec !== sectionIndex) {
+        goToSection(sec);
+      }
+    },
+  });
+
+  // Keep latest callbacks/values accessible to iframe listeners & mount effect
+  // without tearing down <foliate-view> whenever progress updates.
+  const companionRef = useRef(companion);
+  companionRef.current = companion;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
+  const initialSectionRef = useRef(doc.progressSection);
+  const sectionCountRef = useRef(sectionCount);
+  sectionCountRef.current = sectionCount;
+  const onProgressChangeRef = useRef(onProgressChange);
+  onProgressChangeRef.current = onProgressChange;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
+    } catch {
+      // ignore
+    }
+  }, [fontSize]);
+
+  // Apply styles & repaint overlays whenever theme, font size, highlights, or active highlight change
+  const syncStylesAndHighlights = useCallback(() => {
+    const view = viewRef.current;
+    if (view?.renderer?.setStyles) {
+      view.renderer.setStyles(buildChapterStyles(theme, fontSize));
+    }
+    const repaint = () => {
+      for (const [idx, chapterDoc] of loadedDocsRef.current.entries()) {
+        renderChapterHighlights(
+          chapterDoc,
+          idx,
+          companion.highlights,
+          companion.drawerOpen ? companion.activeContext?.highlightId ?? null : null,
+        );
+      }
+    };
+    repaint();
+    const raf = window.requestAnimationFrame(repaint);
+    return () => window.cancelAnimationFrame(raf);
+  }, [theme, fontSize, companion.highlights, companion.drawerOpen, companion.activeContext?.highlightId]);
+
+  useEffect(() => {
+    syncStylesAndHighlights();
+  }, [syncStylesAndHighlights]);
+
+  // Mount foliate-js view inside StrictMode-safe lifecycle boundary
+  useEffect(() => {
+    const container = hostRef.current;
+    if (!container) return;
+
+    let disposed = false;
+    let mountedView: FoliateViewElement | null = null;
+    loadedDocsRef.current.clear();
+    activeDocRef.current = null;
+    setLoading(true);
+    setError(null);
+
+    const mount = async () => {
+      try {
+        await import('foliate-js/view.js');
+        const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/file`);
+        if (!res.ok) {
+          throw new Error(`Failed to load EPUB (HTTP ${res.status})`);
+        }
+        const blob = await res.blob();
+        if (disposed) return;
+
+        const file = new File([blob], `${doc.id}.epub`, { type: 'application/epub+zip' });
+        const view = document.createElement('foliate-view') as FoliateViewElement;
+        view.style.display = 'block';
+        view.style.width = '100%';
+        view.style.height = '100%';
+
+        const onLoad = (evt: Event) => {
+          const detail = (evt as CustomEvent<{ doc: Document; index: number }>).detail;
+          if (!detail?.doc?.body) return;
+          const { doc: chapterDoc, index } = detail;
+          loadedDocsRef.current.set(index, chapterDoc);
+          activeDocRef.current = chapterDoc;
+
+          // Attach iframe selection listener translating client rects to outer viewport coordinates.
+          const handleSelection = () => {
+            const sel = chapterDoc.getSelection();
+            const extracted = extractSelectionEvent(chapterDoc.body, sel, index);
+            if (!extracted) {
+              companionRef.current.setPopoverSelection(null);
+              return;
+            }
+            const offset = getIframeRect(chapterDoc);
+            companionRef.current.setPopoverSelection({
+              ...extracted,
+              viewportRect: {
+                top: extracted.viewportRect.top + offset.top,
+                bottom: extracted.viewportRect.bottom + offset.top,
+                left: extracted.viewportRect.left + offset.left,
+                right: extracted.viewportRect.right + offset.left,
+                width: extracted.viewportRect.width,
+                height: extracted.viewportRect.height,
+              },
+            });
+          };
+
+          const handleChapterClick = (e: MouseEvent) => {
+            const sel = chapterDoc.getSelection();
+            if (sel && !sel.isCollapsed) return;
+            const host = chapterDoc.getElementById('understandme-highlight-layer');
+            if (!host) return;
+            const bands = host.querySelectorAll<HTMLElement>('[data-highlight-id]');
+            for (const band of bands) {
+              const r = band.getBoundingClientRect();
+              if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+                const hid = band.getAttribute('data-highlight-id');
+                const found = companionRef.current.highlights.find((h) => h.id === hid);
+                if (found) {
+                  companionRef.current.openSavedHighlight(found);
+                  return;
+                }
+              }
+            }
+          };
+
+          const scheduleRepaint = () => {
+            chapterDoc.defaultView?.requestAnimationFrame(() => {
+              renderChapterHighlights(
+                chapterDoc,
+                index,
+                companionRef.current.highlights,
+                companionRef.current.drawerOpen
+                  ? companionRef.current.activeContext?.highlightId ?? null
+                  : null,
+              );
+            });
+          };
+
+          chapterDoc.addEventListener('mouseup', handleSelection);
+          chapterDoc.addEventListener('touchend', handleSelection);
+          chapterDoc.addEventListener('keyup', handleSelection);
+          chapterDoc.addEventListener('click', handleChapterClick);
+          chapterDoc.defaultView?.addEventListener('resize', scheduleRepaint);
+
+          scheduleRepaint();
+        };
+
+        const onRelocate = (evt: Event) => {
+          const detail = (evt as CustomEvent<{ index?: number }>).detail;
+          if (typeof detail?.index === 'number' && Number.isInteger(detail.index)) {
+            setSectionIndex(detail.index);
+            onProgressChangeRef.current(detail.index);
+          }
+        };
+
+        view.addEventListener('load', onLoad);
+        view.addEventListener('relocate', onRelocate);
+
+        container.innerHTML = '';
+        container.appendChild(view);
+        mountedView = view;
+        viewRef.current = view;
+
+        await view.open(file);
+        if (disposed) {
+          view.close();
+          view.remove();
+          return;
+        }
+
+        view.renderer?.setAttribute('flow', 'scrolled');
+        view.renderer?.setStyles?.(buildChapterStyles(themeRef.current, fontSizeRef.current));
+
+        const startIdx = Math.max(
+          0,
+          Math.min(initialSectionRef.current, Math.max(0, sectionCountRef.current - 1)),
+        );
+        await view.init({ lastLocation: startIdx });
+        setLoading(false);
+      } catch (err) {
+        if (disposed) return;
+        setError(err instanceof Error ? err.message : 'Failed to open EPUB document.');
+        setLoading(false);
+      }
+    };
+
+    void mount();
+
+    return () => {
+      disposed = true;
+      loadedDocsRef.current.clear();
+      activeDocRef.current = null;
+      if (mountedView) {
+        try {
+          mountedView.close();
+        } catch {
+          // ignore close errors during StrictMode teardown
+        }
+        mountedView.remove();
+      }
+      if (viewRef.current === mountedView) {
+        viewRef.current = null;
+      }
+    };
+  }, [doc.id]);
+
+  // Keyboard navigation Left/Right
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goToSection(sectionIndex - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goToSection(sectionIndex + 1);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [sectionIndex, goToSection]);
+
+  const clearAllSelections = () => {
+    window.getSelection()?.removeAllRanges();
+    activeDocRef.current?.getSelection()?.removeAllRanges();
+  };
+
+  return (
+    <div data-reader-theme={theme} className="reader-shell flex h-screen flex-col transition-colors duration-200">
+      <header className="reader-header sticky top-0 z-30 shrink-0 border-b backdrop-blur-sm">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                companion.abortAll();
+                onBack();
+              }}
+              className="reader-btn inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Library</span>
+            </button>
+            <div className="min-w-0">
+              <p className="truncate font-serif text-sm font-semibold leading-tight sm:text-base">
+                {doc.title}
+              </p>
+              <p className="reader-muted text-[11px] uppercase tracking-wider">
+                EPUB
+                {companion.highlights.length > 0 && (
+                  <span className="hidden sm:inline">
+                    {` · ${companion.highlights.length} highlight${companion.highlights.length === 1 ? '' : 's'}`}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {(doc.toc.length > 0 || companion.highlights.length > 0) && (
+              <button
+                type="button"
+                onClick={() => setShowSidebar((prev) => !prev)}
+                aria-label="Toggle contents and highlights"
+                aria-pressed={showSidebar}
+                className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            <div className="reader-btn-group flex items-center rounded-lg border p-0.5 text-xs">
+              <button
+                type="button"
+                disabled={sectionIndex <= 0}
+                aria-label="Previous chapter"
+                onClick={() => goToSection(sectionIndex - 1)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10 disabled:opacity-35"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="px-1.5 font-mono text-[11px]">
+                {sectionIndex + 1} / {sectionCount}
+              </span>
+              <button
+                type="button"
+                disabled={sectionIndex >= sectionCount - 1}
+                aria-label="Next chapter"
+                onClick={() => goToSection(sectionIndex + 1)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10 disabled:opacity-35"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div
+              className="reader-btn-group hidden items-center rounded-lg border p-0.5 sm:flex"
+              role="group"
+              aria-label="Font size"
+            >
+              <button
+                type="button"
+                aria-label="Decrease font size"
+                onClick={() => setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1))}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-7 text-center font-mono text-[11px]">{fontSize}</span>
+              <button
+                type="button"
+                aria-label="Increase font size"
+                onClick={() => setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1))}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <a
+              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
+              aria-label="Export Markdown notes"
+              title="Export Markdown study pack"
+              className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </a>
+
+            <div
+              className="reader-btn-group hidden items-center rounded-lg border p-0.5 sm:flex"
+              role="group"
+              aria-label="Reading theme"
+            >
+              <ThemeButton
+                active={theme === 'light'}
+                label="Light theme"
+                onClick={() => setTheme('light')}
+                icon={<Sun className="h-3.5 w-3.5" />}
+              />
+              <ThemeButton
+                active={theme === 'sepia'}
+                label="Sepia theme"
+                onClick={() => setTheme('sepia')}
+                icon={<BookOpen className="h-3.5 w-3.5" />}
+              />
+              <ThemeButton
+                active={theme === 'dark'}
+                label="Dark theme"
+                onClick={() => setTheme('dark')}
+                icon={<Moon className="h-3.5 w-3.5" />}
+              />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        {showSidebar && (doc.toc.length > 0 || companion.highlights.length > 0) && (
+          <aside
+            aria-label="Contents and highlights"
+            className="hidden w-60 shrink-0 border-r border-[var(--reader-border)] lg:block"
+          >
+            <div className="flex h-full flex-col p-3">
+              <div className="reader-btn-group mb-3 grid grid-cols-2 rounded-lg border p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('toc')}
+                  className={`rounded-md py-1 font-medium ${
+                    sidebarTab === 'toc' ? 'bg-[var(--color-accent)] text-stone-950' : 'reader-muted'
+                  }`}
+                >
+                  Contents
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('highlights')}
+                  className={`rounded-md py-1 font-medium ${
+                    sidebarTab === 'highlights' ? 'bg-[var(--color-accent)] text-stone-950' : 'reader-muted'
+                  }`}
+                >
+                  Notes ({companion.highlights.length})
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto pr-1">
+                {sidebarTab === 'toc' ? (
+                  doc.toc.length > 0 ? (
+                    <nav className="space-y-1">
+                      {doc.toc.map((entry, idx) => (
+                        <button
+                          key={`${entry.section}-${idx}`}
+                          type="button"
+                          onClick={() => goToSection(entry.section)}
+                          style={{ paddingLeft: `${Math.max(0, entry.level - 1) * 10 + 8}px` }}
+                          className={`block w-full rounded-md py-1.5 pr-2 text-left text-xs leading-snug ${
+                            sectionIndex === entry.section
+                              ? 'bg-[var(--color-accent)] font-semibold text-stone-950'
+                              : 'reader-muted hover:bg-black/5'
+                          }`}
+                        >
+                          {entry.title}
+                        </button>
+                      ))}
+                    </nav>
+                  ) : (
+                    <p className="reader-muted px-2 py-4 text-xs">No table of contents available.</p>
+                  )
+                ) : companion.highlights.length > 0 ? (
+                  <div className="space-y-2">
+                    {companion.highlights.map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => companion.openSavedHighlight(h)}
+                        className="block w-full rounded-lg border border-[var(--reader-border)] p-2.5 text-left text-xs hover:bg-black/5"
+                      >
+                        <p className="line-clamp-2 font-serif leading-snug">{h.exact}</p>
+                        <p className="reader-muted mt-1 font-mono text-[10px]">
+                          Chapter {h.section + 1}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="reader-muted px-2 py-4 text-xs">No highlights yet.</p>
+                )}
+              </div>
+            </div>
+          </aside>
+        )}
+
+        <main className="relative min-h-0 min-w-0 flex-1">
+          {loading && (
+            <div className="reader-muted absolute inset-0 z-10 flex items-center justify-center text-sm">
+              Loading EPUB…
+            </div>
+          )}
+          {error && (
+            <div className="mx-auto mt-10 max-w-lg rounded-lg border border-red-300 bg-red-50 px-5 py-4 text-sm text-red-900">
+              {error}
+            </div>
+          )}
+          <div ref={hostRef} className="h-full w-full" />
+        </main>
+
+        <ExplanationDrawer
+          open={companion.drawerOpen}
+          drawerWidth={companion.drawerWidth}
+          onResizeWidth={companion.setDrawerWidth}
+          onClose={companion.closeDrawer}
+          aiConfigured={aiConfigured}
+          selectionText={companion.activeContext?.locator.exact ?? ''}
+          highlightId={companion.activeContext?.highlightId ?? null}
+          level={companion.level}
+          onLevelChange={companion.handleLevelChange}
+          textStatus={companion.textStatus}
+          textContent={companion.textContent}
+          textCached={companion.textCached}
+          textError={companion.textError}
+          onRetryText={companion.retryText}
+          onStopText={companion.stopText}
+          style={companion.style}
+          onStyleChange={companion.handleStyleChange}
+          imageStatus={companion.imageStatus}
+          imageRecord={companion.imageRecord}
+          imageCached={companion.imageCached}
+          imageError={companion.imageError}
+          onRetryImage={companion.retryImage}
+          onRegenerateImage={companion.regenerateImage}
+          onStopImage={companion.stopImage}
+          messages={companion.messages}
+          followupStatus={companion.followupStatus}
+          followupDraftText={companion.followupDraftText}
+          followupError={companion.followupError}
+          onAskFollowup={(q) => void companion.askFollowup(q)}
+          onStopFollowup={companion.stopFollowup}
+          onDeleteHighlight={companion.deleteActiveHighlight}
+        />
+      </div>
+
+      <SelectionPopover
+        selection={companion.popoverSelection}
+        onAction={(action) => companion.triggerActionFromPopover(action, clearAllSelections)}
+        onDismiss={() => {
+          companion.setPopoverSelection(null);
+          clearAllSelections();
+        }}
+      />
+    </div>
+  );
+}
+
+interface ThemeButtonProps {
+  active: boolean;
+  label: string;
+  onClick: () => void;
+  icon: ReactNode;
+}
+
+function ThemeButton({ active, label, onClick, icon }: ThemeButtonProps) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      onClick={onClick}
+      className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+        active ? 'bg-[var(--color-accent)] text-stone-950' : 'hover:bg-black/10'
+      }`}
+    >
+      {icon}
+    </button>
+  );
+}

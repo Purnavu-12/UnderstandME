@@ -9,27 +9,16 @@ import {
   type ReactNode,
 } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import { ArrowLeft, BookOpen, List, Minus, Moon, Plus, Sun } from 'lucide-react';
-import type {
-  DocumentRecord,
-  ExplanationAction,
-  ExplanationLevel,
-  ExplanationMessage,
-  ExplanationRecord,
-  HighlightWithExplanations,
-  ImageStyle,
-  ReadingTheme,
-  SelectionEvent,
-  TextLocator,
-} from '../../shared/types.ts';
+import { ArrowLeft, BookOpen, Download, List, Minus, Moon, Plus, Sun } from 'lucide-react';
+import type { DocumentRecord, ReadingTheme } from '../../shared/types.ts';
+import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
 import { buildHeadingLineToSectionMap } from '../lib/heading-ids.ts';
 import {
   computeHighlightOverlays,
   type HighlightOverlayItem,
 } from '../lib/highlight-overlay.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
-import { consumeSseStream } from '../lib/sse.ts';
-import { ExplanationDrawer, type DrawerSectionStatus } from './ExplanationDrawer.tsx';
+import { ExplanationDrawer } from './ExplanationDrawer.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
 interface TextReaderProps {
@@ -42,15 +31,8 @@ interface TextReaderProps {
   onProgressChange: (section: number) => void;
 }
 
-interface ActiveContext {
-  highlightId: string | null;
-  locator: TextLocator;
-  surroundingContext: string;
-}
-
 const THEME_STORAGE_KEY = 'understandme.theme';
 const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
-const DRAWER_WIDTH_STORAGE_KEY = 'understandme.drawerWidth';
 const MIN_FONT_SIZE = 15;
 const MAX_FONT_SIZE = 24;
 
@@ -78,30 +60,6 @@ function loadFontSize(): number {
   return 18;
 }
 
-function loadDrawerWidth(): number {
-  try {
-    const saved = Number(localStorage.getItem(DRAWER_WIDTH_STORAGE_KEY));
-    if (Number.isFinite(saved) && saved >= 320 && saved <= 560) {
-      return saved;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return 380;
-}
-
-async function readError(res: Response, fallback: string): Promise<string> {
-  try {
-    const data = (await res.json()) as { error?: string };
-    if (data && typeof data.error === 'string' && data.error.trim()) {
-      return data.error;
-    }
-  } catch {
-    // ignore
-  }
-  return `${fallback} (HTTP ${res.status})`;
-}
-
 export function TextReader({
   document: doc,
   content,
@@ -116,92 +74,16 @@ export function TextReader({
 
   const [theme, setTheme] = useState<ReadingTheme>(loadTheme);
   const [fontSize, setFontSize] = useState<number>(loadFontSize);
-  const [drawerWidth, setDrawerWidth] = useState<number>(loadDrawerWidth);
   const [showToc, setShowToc] = useState(doc.toc.length > 0);
   const [activeSection, setActiveSection] = useState<number>(doc.progressSection);
-
-  // Selection popover (compact toolbar only)
-  const [popoverSelection, setPopoverSelection] = useState<SelectionEvent | null>(null);
-
-  // Saved highlights & non-mutating overlay rects
-  const [highlights, setHighlights] = useState<HighlightWithExplanations[]>([]);
   const [overlays, setOverlays] = useState<HighlightOverlayItem[]>([]);
 
-  // Drawer state
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeContext, setActiveContext] = useState<ActiveContext | null>(null);
+  const companion = usePassageCompanion({ documentId: doc.id });
 
-  // Text explanation state
-  const [level, setLevel] = useState<ExplanationLevel>('standard');
-  const [textStatus, setTextStatus] = useState<DrawerSectionStatus>('idle');
-  const [textContent, setTextContent] = useState('');
-  const [textCached, setTextCached] = useState(false);
-  const [textError, setTextError] = useState<string | null>(null);
-
-  // Image explanation state
-  const [style, setStyle] = useState<ImageStyle>('diagram');
-  const [imageStatus, setImageStatus] = useState<DrawerSectionStatus>('idle');
-  const [imageRecord, setImageRecord] = useState<ExplanationRecord | null>(null);
-  const [imageCached, setImageCached] = useState(false);
-  const [imageError, setImageError] = useState<string | null>(null);
-
-  // Follow-up state
-  const [messages, setMessages] = useState<ExplanationMessage[]>([]);
-  const [followupStatus, setFollowupStatus] = useState<DrawerSectionStatus>('idle');
-  const [followupDraftText, setFollowupDraftText] = useState('');
-  const [followupError, setFollowupError] = useState<string | null>(null);
-
-  // In-flight request controllers
-  const textAbortRef = useRef<AbortController | null>(null);
-  const imageAbortRef = useRef<AbortController | null>(null);
-  const followupAbortRef = useRef<AbortController | null>(null);
-
-  const abortAll = useCallback(() => {
-    textAbortRef.current?.abort();
-    textAbortRef.current = null;
-    imageAbortRef.current?.abort();
-    imageAbortRef.current = null;
-    followupAbortRef.current?.abort();
-    followupAbortRef.current = null;
-  }, []);
-
-  const refreshHighlights = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/highlights`);
-      if (!res.ok) return;
-      const data = (await res.json()) as { highlights: HighlightWithExplanations[] };
-      setHighlights(data.highlights);
-    } catch {
-      // ignore transient fetch failure
-    }
-  }, [doc.id]);
-
-  // Reset state when switching documents
   useEffect(() => {
-    abortAll();
     setActiveSection(doc.progressSection);
     setShowToc(doc.toc.length > 0);
-    setPopoverSelection(null);
-    setDrawerOpen(false);
-    setActiveContext(null);
-    setTextStatus('idle');
-    setTextContent('');
-    setTextCached(false);
-    setTextError(null);
-    setImageStatus('idle');
-    setImageRecord(null);
-    setImageCached(false);
-    setImageError(null);
-    setMessages([]);
-    setFollowupStatus('idle');
-    setFollowupDraftText('');
-    setFollowupError(null);
-    void refreshHighlights();
-
-    return () => {
-      abortAll();
-    };
-  }, [doc.id, doc.progressSection, doc.toc.length, abortAll, refreshHighlights]);
+  }, [doc.id, doc.progressSection, doc.toc.length]);
 
   useEffect(() => {
     try {
@@ -219,36 +101,25 @@ export function TextReader({
     }
   }, [fontSize]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(drawerWidth));
-    } catch {
-      // ignore
-    }
-  }, [drawerWidth]);
-
-  // Recompute non-mutating highlight overlay rects cleanly
   const recomputeOverlays = useCallback(() => {
     if (!articleRef.current || !overlayHostRef.current) {
       setOverlays([]);
       return;
     }
-    setOverlays(computeHighlightOverlays(articleRef.current, overlayHostRef.current, highlights));
-  }, [highlights]);
+    setOverlays(
+      computeHighlightOverlays(articleRef.current, overlayHostRef.current, companion.highlights),
+    );
+  }, [companion.highlights]);
 
   useLayoutEffect(() => {
     recomputeOverlays();
-  }, [recomputeOverlays, content, fontSize, theme, showToc, drawerOpen, drawerWidth]);
+  }, [recomputeOverlays, content, fontSize, theme, showToc, companion.drawerOpen, companion.drawerWidth]);
 
   useEffect(() => {
     if (!articleRef.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      recomputeOverlays();
-    });
+    const observer = new ResizeObserver(() => recomputeOverlays());
     observer.observe(articleRef.current);
-    if (overlayHostRef.current) {
-      observer.observe(overlayHostRef.current);
-    }
+    if (overlayHostRef.current) observer.observe(overlayHostRef.current);
     window.addEventListener('resize', recomputeOverlays);
     return () => {
       observer.disconnect();
@@ -256,199 +127,11 @@ export function TextReader({
     };
   }, [recomputeOverlays, content]);
 
-  const runTextExplain = useCallback(
-    async (ctx: ActiveContext, targetLevel: ExplanationLevel) => {
-      textAbortRef.current?.abort();
-      const controller = new AbortController();
-      textAbortRef.current = controller;
-
-      setTextStatus('loading');
-      setTextContent('');
-      setTextCached(false);
-      setTextError(null);
-
-      try {
-        const res = await fetch('/api/explain/text', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            documentId: doc.id,
-            locator: ctx.locator,
-            surroundingContext: ctx.surroundingContext,
-            level: targetLevel,
-          }),
-        });
-
-        if (!res.ok) {
-          throw new Error(await readError(res, 'Failed to explain passage'));
-        }
-
-        let streamed = '';
-        await consumeSseStream(
-          res,
-          (evt) => {
-            if (evt.event === 'chunk') {
-              const payload = JSON.parse(evt.data) as { text?: string };
-              if (payload.text) {
-                streamed += payload.text;
-                setTextStatus('streaming');
-                setTextContent(streamed);
-              }
-            } else if (evt.event === 'done') {
-              const payload = JSON.parse(evt.data) as {
-                highlightId: string;
-                explanation: ExplanationRecord;
-                cached: boolean;
-              };
-              setTextStatus('ready');
-              setTextContent(payload.explanation.contentMd || streamed);
-              setTextCached(Boolean(payload.cached));
-              setActiveContext((prev) =>
-                prev ? { ...prev, highlightId: payload.highlightId } : prev,
-              );
-              void refreshHighlights();
-            } else if (evt.event === 'error') {
-              const payload = JSON.parse(evt.data) as { error?: string };
-              throw new Error(payload.error || 'Streaming explanation failed.');
-            }
-          },
-          controller.signal,
-        );
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setTextStatus('error');
-        setTextError(err instanceof Error ? err.message : 'Failed to explain passage.');
-      }
-    },
-    [doc.id, refreshHighlights],
-  );
-
-  const runImageExplain = useCallback(
-    async (ctx: ActiveContext, targetStyle: ImageStyle, regenerate = false) => {
-      imageAbortRef.current?.abort();
-      const controller = new AbortController();
-      imageAbortRef.current = controller;
-
-      setImageStatus('loading');
-      setImageCached(false);
-      setImageError(null);
-
-      try {
-        const res = await fetch('/api/explain/image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            documentId: doc.id,
-            locator: ctx.locator,
-            surroundingContext: ctx.surroundingContext,
-            style: targetStyle,
-            regenerate,
-          }),
-        });
-
-        if (!res.ok) {
-          throw new Error(await readError(res, 'Failed to generate visual'));
-        }
-
-        const payload = (await res.json()) as {
-          highlightId: string;
-          explanation: ExplanationRecord;
-          cached: boolean;
-        };
-
-        if (controller.signal.aborted) return;
-        setImageStatus('ready');
-        setImageRecord(payload.explanation);
-        setImageCached(Boolean(payload.cached));
-        setActiveContext((prev) =>
-          prev ? { ...prev, highlightId: payload.highlightId } : prev,
-        );
-        void refreshHighlights();
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setImageStatus('error');
-        setImageError(err instanceof Error ? err.message : 'Failed to generate visual.');
-      }
-    },
-    [doc.id, refreshHighlights],
-  );
-
-  const handleOpenSavedHighlight = useCallback(
-    (saved: HighlightWithExplanations) => {
-      abortAll();
-      setPopoverSelection(null);
-      setDrawerOpen(true);
-      setActiveContext({
-        highlightId: saved.id,
-        locator: {
-          section: saved.section,
-          exact: saved.exact,
-          prefix: saved.prefix,
-          suffix: saved.suffix,
-        },
-        surroundingContext: saved.surroundingContext,
-      });
-
-      const savedText = saved.explanations.find((e) => e.modality === 'text');
-      if (savedText) {
-        if (
-          savedText.variant === 'simple' ||
-          savedText.variant === 'standard' ||
-          savedText.variant === 'technical'
-        ) {
-          setLevel(savedText.variant);
-        }
-        setTextStatus('ready');
-        setTextContent(savedText.contentMd || '');
-        setTextCached(true);
-        setTextError(null);
-      } else {
-        setTextStatus('idle');
-        setTextContent('');
-        setTextCached(false);
-        setTextError(null);
-      }
-
-      const savedImage = saved.explanations.find((e) => e.modality === 'image');
-      if (savedImage) {
-        if (
-          savedImage.variant === 'diagram' ||
-          savedImage.variant === 'metaphor' ||
-          savedImage.variant === 'illustration'
-        ) {
-          setStyle(savedImage.variant);
-        }
-        setImageStatus('ready');
-        setImageRecord(savedImage);
-        setImageCached(true);
-        setImageError(null);
-      } else {
-        setImageStatus('idle');
-        setImageRecord(null);
-        setImageCached(false);
-        setImageError(null);
-      }
-
-      setMessages(saved.messages);
-      setFollowupStatus('idle');
-      setFollowupDraftText('');
-      setFollowupError(null);
-    },
-    [abortAll],
-  );
-
   const handleSelectionComplete = useCallback(() => {
     if (!articleRef.current) return;
-    const selection = window.getSelection();
-    const extracted = extractSelectionEvent(articleRef.current, selection, activeSection);
-    if (extracted) {
-      setPopoverSelection(extracted);
-    } else {
-      setPopoverSelection(null);
-    }
-  }, [activeSection]);
+    const extracted = extractSelectionEvent(articleRef.current, window.getSelection(), activeSection);
+    companion.setPopoverSelection(extracted);
+  }, [activeSection, companion]);
 
   const handleArticleClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
@@ -465,183 +148,25 @@ export function TextReader({
           (r) => x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height,
         );
         if (hit) {
-          const found = highlights.find((h) => h.id === item.highlightId);
-          if (found) {
-            handleOpenSavedHighlight(found);
-          }
+          const found = companion.highlights.find((h) => h.id === item.highlightId);
+          if (found) companion.openSavedHighlight(found);
           return;
         }
       }
     },
-    [overlays, highlights, handleOpenSavedHighlight],
+    [overlays, companion],
   );
-
-  const handlePopoverAction = useCallback(
-    (action: ExplanationAction) => {
-      if (!popoverSelection) return;
-      const ctx: ActiveContext = {
-        highlightId: null,
-        locator: popoverSelection.locator,
-        surroundingContext: popoverSelection.surroundingContext,
-      };
-
-      abortAll();
-      setPopoverSelection(null);
-      setDrawerOpen(true);
-      setActiveContext(ctx);
-      setMessages([]);
-      setFollowupStatus('idle');
-      setFollowupDraftText('');
-      setFollowupError(null);
-
-      // Reset sections before triggering requested modalities
-      setTextStatus('idle');
-      setTextContent('');
-      setTextCached(false);
-      setTextError(null);
-      setImageStatus('idle');
-      setImageRecord(null);
-      setImageCached(false);
-      setImageError(null);
-
-      window.getSelection()?.removeAllRanges();
-
-      if (action === 'explain' || action === 'both') {
-        void runTextExplain(ctx, level);
-      }
-      if (action === 'visualize' || action === 'both') {
-        void runImageExplain(ctx, style, false);
-      }
-    },
-    [popoverSelection, abortAll, runTextExplain, runImageExplain, level, style],
-  );
-
-  const handleLevelChange = useCallback(
-    (nextLevel: ExplanationLevel) => {
-      setLevel(nextLevel);
-      if (activeContext) {
-        void runTextExplain(activeContext, nextLevel);
-      }
-    },
-    [activeContext, runTextExplain],
-  );
-
-  const handleStyleChange = useCallback(
-    (nextStyle: ImageStyle) => {
-      setStyle(nextStyle);
-      if (activeContext) {
-        void runImageExplain(activeContext, nextStyle, false);
-      }
-    },
-    [activeContext, runImageExplain],
-  );
-
-  const handleAskFollowup = useCallback(
-    async (question: string) => {
-      if (!activeContext?.highlightId) return;
-      followupAbortRef.current?.abort();
-      const controller = new AbortController();
-      followupAbortRef.current = controller;
-
-      setFollowupStatus('streaming');
-      setFollowupDraftText('');
-      setFollowupError(null);
-
-      try {
-        const res = await fetch('/api/explain/text/followup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            highlightId: activeContext.highlightId,
-            question,
-          }),
-        });
-
-        if (!res.ok) {
-          throw new Error(await readError(res, 'Failed to send follow-up'));
-        }
-
-        let streamed = '';
-        await consumeSseStream(
-          res,
-          (evt) => {
-            if (evt.event === 'meta') {
-              const payload = JSON.parse(evt.data) as { userMessage?: ExplanationMessage };
-              if (payload.userMessage) {
-                setMessages((prev) => [...prev, payload.userMessage!]);
-              }
-            } else if (evt.event === 'chunk') {
-              const payload = JSON.parse(evt.data) as { text?: string };
-              if (payload.text) {
-                streamed += payload.text;
-                setFollowupDraftText(streamed);
-              }
-            } else if (evt.event === 'done') {
-              const payload = JSON.parse(evt.data) as {
-                userMessage?: ExplanationMessage;
-                assistantMessage?: ExplanationMessage;
-              };
-              setMessages((prev) => {
-                const withoutPending = prev.filter((m) => !m.id.startsWith('pending-'));
-                const next = [...withoutPending];
-                if (payload.userMessage) next.push(payload.userMessage);
-                if (payload.assistantMessage) next.push(payload.assistantMessage);
-                return next;
-              });
-              setFollowupDraftText('');
-              setFollowupStatus('ready');
-              void refreshHighlights();
-            } else if (evt.event === 'error') {
-              const payload = JSON.parse(evt.data) as { error?: string };
-              throw new Error(payload.error || 'Follow-up stream error.');
-            }
-          },
-          controller.signal,
-        );
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setMessages((prev) => prev.filter((m) => !m.id.startsWith('pending-')));
-        setFollowupStatus('error');
-        setFollowupDraftText('');
-        setFollowupError(err instanceof Error ? err.message : 'Failed to answer follow-up.');
-      }
-    },
-    [activeContext?.highlightId, refreshHighlights],
-  );
-
-  const handleDeleteHighlight = useCallback(async () => {
-    if (!activeContext?.highlightId) return;
-    const id = activeContext.highlightId;
-    const res = await fetch(`/api/highlights/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      throw new Error(await readError(res, 'Failed to delete highlight'));
-    }
-    abortAll();
-    setHighlights((prev) => prev.filter((h) => h.id !== id));
-    setDrawerOpen(false);
-    setActiveContext(null);
-  }, [activeContext?.highlightId, abortAll]);
-
-  const handleCloseDrawer = useCallback(() => {
-    abortAll();
-    setDrawerOpen(false);
-  }, [abortAll]);
 
   const handleJumpToSection = useCallback(
     (section: number) => {
       setActiveSection(section);
       onProgressChange(section);
       const heading = window.document.getElementById(`heading-${section}`);
-      if (heading) {
-        heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+      if (heading) heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
     },
     [onProgressChange],
   );
 
-  // Pure deterministic heading ID mapping — immune to StrictMode double-renders,
-  // theme switches, font resizes, and drawer resizes.
   const headingLineMap = useMemo(() => buildHeadingLineToSectionMap(content), [content]);
 
   const markdownComponents = useMemo<Components>(() => {
@@ -675,12 +200,12 @@ export function TextReader({
   return (
     <div data-reader-theme={theme} className="reader-shell flex min-h-screen flex-col transition-colors duration-200">
       <header className="reader-header sticky top-0 z-30 border-b backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => {
-                abortAll();
+                companion.abortAll();
                 onBack();
               }}
               className="reader-btn inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
@@ -689,19 +214,21 @@ export function TextReader({
               <span className="hidden sm:inline">Library</span>
             </button>
             <div className="min-w-0">
-              <p className="truncate font-serif text-base font-semibold leading-tight">{doc.title}</p>
+              <p className="truncate font-serif text-sm font-semibold leading-tight sm:text-base">
+                {doc.title}
+              </p>
               <p className="reader-muted text-[11px] uppercase tracking-wider">
                 {doc.format}
-                {highlights.length > 0 && (
+                {companion.highlights.length > 0 && (
                   <span className="hidden sm:inline">
-                    {` · ${highlights.length} highlight${highlights.length === 1 ? '' : 's'}`}
+                    {` · ${companion.highlights.length} highlight${companion.highlights.length === 1 ? '' : 's'}`}
                   </span>
                 )}
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {doc.toc.length > 0 && (
               <button
                 type="button"
@@ -737,6 +264,15 @@ export function TextReader({
                 <Plus className="h-3.5 w-3.5" />
               </button>
             </div>
+
+            <a
+              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
+              aria-label="Export Markdown notes"
+              title="Export Markdown study pack"
+              className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </a>
 
             <div
               className="reader-btn-group flex items-center rounded-lg border p-0.5"
@@ -804,7 +340,6 @@ export function TextReader({
               </div>
             ) : (
               <div ref={overlayHostRef} className="relative mx-auto max-w-[68ch]">
-                {/* Non-mutating persistent highlight bands behind prose */}
                 <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0">
                   {overlays.map((item) =>
                     item.rects.map((rect, idx) => (
@@ -818,7 +353,7 @@ export function TextReader({
                           height: `${rect.height}px`,
                         }}
                         className={`absolute rounded-[2px] transition-colors ${
-                          activeContext?.highlightId === item.highlightId && drawerOpen
+                          companion.activeContext?.highlightId === item.highlightId && companion.drawerOpen
                             ? 'bg-[var(--color-accent)]/45'
                             : 'bg-[var(--color-accent)]/25'
                         }`}
@@ -852,55 +387,47 @@ export function TextReader({
         </div>
 
         <ExplanationDrawer
-          open={drawerOpen}
-          drawerWidth={drawerWidth}
-          onResizeWidth={setDrawerWidth}
-          onClose={handleCloseDrawer}
+          open={companion.drawerOpen}
+          drawerWidth={companion.drawerWidth}
+          onResizeWidth={companion.setDrawerWidth}
+          onClose={companion.closeDrawer}
           aiConfigured={aiConfigured}
-          selectionText={activeContext?.locator.exact ?? ''}
-          highlightId={activeContext?.highlightId ?? null}
-          level={level}
-          onLevelChange={handleLevelChange}
-          textStatus={textStatus}
-          textContent={textContent}
-          textCached={textCached}
-          textError={textError}
-          onRetryText={() => activeContext && void runTextExplain(activeContext, level)}
-          onStopText={() => {
-            textAbortRef.current?.abort();
-            setTextStatus(textContent ? 'ready' : 'idle');
-          }}
-          style={style}
-          onStyleChange={handleStyleChange}
-          imageStatus={imageStatus}
-          imageRecord={imageRecord}
-          imageCached={imageCached}
-          imageError={imageError}
-          onRetryImage={() => activeContext && void runImageExplain(activeContext, style, false)}
-          onRegenerateImage={() => activeContext && void runImageExplain(activeContext, style, true)}
-          onStopImage={() => {
-            imageAbortRef.current?.abort();
-            setImageStatus(imageRecord ? 'ready' : 'idle');
-          }}
-          messages={messages}
-          followupStatus={followupStatus}
-          followupDraftText={followupDraftText}
-          followupError={followupError}
-          onAskFollowup={(q) => void handleAskFollowup(q)}
-          onStopFollowup={() => {
-            followupAbortRef.current?.abort();
-            setFollowupStatus('idle');
-            setFollowupDraftText('');
-          }}
-          onDeleteHighlight={handleDeleteHighlight}
+          selectionText={companion.activeContext?.locator.exact ?? ''}
+          highlightId={companion.activeContext?.highlightId ?? null}
+          level={companion.level}
+          onLevelChange={companion.handleLevelChange}
+          textStatus={companion.textStatus}
+          textContent={companion.textContent}
+          textCached={companion.textCached}
+          textError={companion.textError}
+          onRetryText={companion.retryText}
+          onStopText={companion.stopText}
+          style={companion.style}
+          onStyleChange={companion.handleStyleChange}
+          imageStatus={companion.imageStatus}
+          imageRecord={companion.imageRecord}
+          imageCached={companion.imageCached}
+          imageError={companion.imageError}
+          onRetryImage={companion.retryImage}
+          onRegenerateImage={companion.regenerateImage}
+          onStopImage={companion.stopImage}
+          messages={companion.messages}
+          followupStatus={companion.followupStatus}
+          followupDraftText={companion.followupDraftText}
+          followupError={companion.followupError}
+          onAskFollowup={(q) => void companion.askFollowup(q)}
+          onStopFollowup={companion.stopFollowup}
+          onDeleteHighlight={companion.deleteActiveHighlight}
         />
       </div>
 
       <SelectionPopover
-        selection={popoverSelection}
-        onAction={handlePopoverAction}
+        selection={companion.popoverSelection}
+        onAction={(action) =>
+          companion.triggerActionFromPopover(action, () => window.getSelection()?.removeAllRanges())
+        }
         onDismiss={() => {
-          setPopoverSelection(null);
+          companion.setPopoverSelection(null);
           window.getSelection()?.removeAllRanges();
         }}
       />

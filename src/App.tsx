@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type {
   DocumentRecord,
   DocumentSummary,
@@ -6,8 +6,14 @@ import type {
   UploadDocumentResponse,
 } from '../shared/types.ts';
 import { LibraryView } from './components/LibraryView.tsx';
-import { PdfReader } from './components/PdfReader.tsx';
 import { TextReader } from './components/TextReader.tsx';
+
+const PdfReader = lazy(() =>
+  import('./components/PdfReader.tsx').then((m) => ({ default: m.PdfReader })),
+);
+const EpubReader = lazy(() =>
+  import('./components/EpubReader.tsx').then((m) => ({ default: m.EpubReader })),
+);
 
 function parseHashDocumentId(): string | null {
   const match = /^#doc=([0-9a-f-]{36})$/i.exec(window.location.hash);
@@ -107,7 +113,7 @@ export default function App() {
         return data.document;
       })
       .then(async (doc) => {
-        if (doc.format === 'pdf') {
+        if (doc.format === 'pdf' || doc.format === 'epub') {
           return { doc, text: '' };
         }
         const fileRes = await fetch(`/api/documents/${encodeURIComponent(activeDocId)}/file`, {
@@ -199,12 +205,38 @@ export default function App() {
   if (activeDocId && activeDoc) {
     if (activeDoc.format === 'pdf') {
       return (
-        <PdfReader
-          document={activeDoc}
-          aiConfigured={health?.aiConfigured ?? false}
-          onBack={handleBackToLibrary}
-          onProgressChange={handleProgressChange}
-        />
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-[var(--color-paper)] text-sm text-[var(--color-muted)]">
+              Loading PDF reader…
+            </div>
+          }
+        >
+          <PdfReader
+            document={activeDoc}
+            aiConfigured={health?.aiConfigured ?? false}
+            onBack={handleBackToLibrary}
+            onProgressChange={handleProgressChange}
+          />
+        </Suspense>
+      );
+    }
+    if (activeDoc.format === 'epub') {
+      return (
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-[var(--color-paper)] text-sm text-[var(--color-muted)]">
+              Loading EPUB reader…
+            </div>
+          }
+        >
+          <EpubReader
+            document={activeDoc}
+            aiConfigured={health?.aiConfigured ?? false}
+            onBack={handleBackToLibrary}
+            onProgressChange={handleProgressChange}
+          />
+        </Suspense>
       );
     }
     return (

@@ -144,7 +144,8 @@ function getTextContentOffset(
   node: Node,
   offset: number,
 ): number {
-  const preRange = document.createRange();
+  const ownerDoc = container.ownerDocument ?? document;
+  const preRange = ownerDoc.createRange();
   preRange.selectNodeContents(container);
   preRange.setEnd(node, offset);
   return (preRange.cloneContents().textContent ?? '').length;

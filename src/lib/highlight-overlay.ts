@@ -162,7 +162,8 @@ interface TextNodeSpan {
 }
 
 function collectTextNodes(container: HTMLElement): { fullText: string; spans: TextNodeSpan[] } {
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const ownerDoc = container.ownerDocument ?? document;
+  const walker = ownerDoc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   const spans: TextNodeSpan[] = [];
   const chunks: string[] = [];
   let cursor = 0;
@@ -227,7 +228,8 @@ export function computeHighlightOverlays(
     const endPos = findNodePosition(spans, offsets.end, true);
     if (!startPos || !endPos) continue;
 
-    const range = document.createRange();
+    const ownerDoc = articleContainer.ownerDocument ?? document;
+    const range = ownerDoc.createRange();
     try {
       range.setStart(startPos.node, startPos.offset);
       range.setEnd(endPos.node, endPos.offset);
