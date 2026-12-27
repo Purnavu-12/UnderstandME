@@ -6,6 +6,7 @@ import type {
   UploadDocumentResponse,
 } from '../shared/types.ts';
 import { LibraryView } from './components/LibraryView.tsx';
+import { PdfReader } from './components/PdfReader.tsx';
 import { TextReader } from './components/TextReader.tsx';
 
 function parseHashDocumentId(): string | null {
@@ -97,26 +98,27 @@ export default function App() {
     setReaderLoading(true);
     setReaderError(null);
 
-    Promise.all([
-      fetch(`/api/documents/${encodeURIComponent(activeDocId)}`, { signal: controller.signal }).then(
-        async (res) => {
-          if (!res.ok) {
-            throw new Error(await readErrorMessage(res, 'Failed to load document metadata'));
-          }
-          const data = (await res.json()) as { document: DocumentRecord };
-          return data.document;
-        },
-      ),
-      fetch(`/api/documents/${encodeURIComponent(activeDocId)}/file`, {
-        signal: controller.signal,
-      }).then(async (res) => {
+    fetch(`/api/documents/${encodeURIComponent(activeDocId)}`, { signal: controller.signal })
+      .then(async (res) => {
         if (!res.ok) {
-          throw new Error(await readErrorMessage(res, 'Failed to load document content'));
+          throw new Error(await readErrorMessage(res, 'Failed to load document metadata'));
         }
-        return res.text();
-      }),
-    ])
-      .then(([doc, text]) => {
+        const data = (await res.json()) as { document: DocumentRecord };
+        return data.document;
+      })
+      .then(async (doc) => {
+        if (doc.format === 'pdf') {
+          return { doc, text: '' };
+        }
+        const fileRes = await fetch(`/api/documents/${encodeURIComponent(activeDocId)}/file`, {
+          signal: controller.signal,
+        });
+        if (!fileRes.ok) {
+          throw new Error(await readErrorMessage(fileRes, 'Failed to load document content'));
+        }
+        return { doc, text: await fileRes.text() };
+      })
+      .then(({ doc, text }) => {
         setActiveDoc(doc);
         setActiveContent(text);
         setReaderError(null);
@@ -195,6 +197,16 @@ export default function App() {
   }, [activeDocId]);
 
   if (activeDocId && activeDoc) {
+    if (activeDoc.format === 'pdf') {
+      return (
+        <PdfReader
+          document={activeDoc}
+          aiConfigured={health?.aiConfigured ?? false}
+          onBack={handleBackToLibrary}
+          onProgressChange={handleProgressChange}
+        />
+      );
+    }
     return (
       <TextReader
         document={activeDoc}

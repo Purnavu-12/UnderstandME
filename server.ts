@@ -112,7 +112,15 @@ async function startServer() {
   } else {
     const distPath = resolveDistPath(RUNTIME_DIR);
     app.use(['/server.cjs', '/server.cjs.map'], (_req, res) => res.status(404).end());
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.mjs')) {
+            res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });

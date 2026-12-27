@@ -281,9 +281,12 @@ function extractFriendlyAiError(err: unknown, fallback: string): { status: numbe
 
   if (isQuotaError) {
     const detail = parsedMessage ? parsedMessage.split('\n')[0] : 'Quota exceeded for this Gemini model.';
+    const billingHint = /limit:\s*0/i.test(raw)
+      ? ' Image generation requires a billing-enabled Gemini API key.'
+      : '';
     return {
       status: 429,
-      message: `Gemini API quota exceeded (429): ${detail}`,
+      message: `Gemini API quota exceeded (429): ${detail}${billingHint}`,
     };
   }
 
@@ -496,16 +499,15 @@ export function createExplainRouters(options: ExplainRouterOptions) {
     }
 
     const history = db.listMessagesForHighlight(highlightId, MAX_FOLLOWUP_HISTORY);
-    const baseExp = db
-      .listHighlightsForDocument(highlight.documentId)
-      .find((h) => h.id === highlightId)
-      ?.explanations.find((e) => e.modality === 'text')?.contentMd ?? null;
+    const baseExp = db.getLatestTextExplanationForHighlight(highlightId)?.contentMd ?? null;
 
-    const userMessage = db.insertExplanationMessage({
+    const previewUserMessage = {
+      id: `pending-${crypto.randomUUID()}`,
       highlightId,
-      role: 'user',
+      role: 'user' as const,
       contentMd: question,
-    });
+      createdAt: new Date().toISOString(),
+    };
 
     let aborted = false;
     res.on('close', () => {
@@ -515,7 +517,7 @@ export function createExplainRouters(options: ExplainRouterOptions) {
     });
 
     initSseHeaders(res);
-    sendSseEvent(res, 'meta', { userMessage, model: TEXT_MODEL });
+    sendSseEvent(res, 'meta', { userMessage: previewUserMessage, model: TEXT_MODEL });
 
     let fullAnswer = '';
     try {
@@ -553,6 +555,12 @@ export function createExplainRouters(options: ExplainRouterOptions) {
         return;
       }
 
+      // Persist both turns only on full stream completion so failures/aborts leave no orphans.
+      const userMessage = db.insertExplanationMessage({
+        highlightId,
+        role: 'user',
+        contentMd: question,
+      });
       const assistantMessage = db.insertExplanationMessage({
         highlightId,
         role: 'assistant',

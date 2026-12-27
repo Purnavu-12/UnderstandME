@@ -24,6 +24,7 @@ interface DocumentRow {
   sha256: string;
   byte_size: number;
   page_count: number | null;
+  needs_ocr: number;
   toc_json: string;
   progress_section: number;
   created_at: string;
@@ -77,6 +78,7 @@ export interface InsertDocumentInput {
   sha256: string;
   byteSize: number;
   pageCount?: number | null;
+  needsOcr?: boolean;
   toc: TocEntry[];
 }
 
@@ -127,6 +129,7 @@ export interface DatabaseService {
   deleteHighlight(id: string): { deleted: boolean; assetKeys: string[] };
   getExplanationById(id: string): StoredExplanation | null;
   getExplanationByCacheKey(cacheKey: string): StoredExplanation | null;
+  getLatestTextExplanationForHighlight(highlightId: string): StoredExplanation | null;
   insertExplanation(input: InsertExplanationInput): StoredExplanation;
   replaceExplanationByCacheKey(input: InsertExplanationInput): {
     explanation: StoredExplanation;
@@ -160,6 +163,7 @@ function mapSummary(row: DocumentRow): DocumentSummary {
     format: row.format as DocumentFormat,
     byteSize: row.byte_size,
     pageCount: row.page_count,
+    needsOcr: Boolean(row.needs_ocr),
     progressSection: row.progress_section,
     createdAt: row.created_at,
     lastOpenedAt: row.last_opened_at,
@@ -239,6 +243,7 @@ export function createDatabase(dbPath: string): DatabaseService {
       sha256 TEXT NOT NULL UNIQUE,
       byte_size INTEGER NOT NULL,
       page_count INTEGER,
+      needs_ocr INTEGER NOT NULL DEFAULT 0,
       toc_json TEXT NOT NULL DEFAULT '[]',
       progress_section INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
@@ -286,23 +291,31 @@ export function createDatabase(dbPath: string): DatabaseService {
     );
   `);
 
+  // Idempotent migration for pre-M3 SQLite databases missing documents.needs_ocr
+  const docColumns = db.prepare(`PRAGMA table_info(documents)`).all() as unknown as Array<{
+    name: string;
+  }>;
+  if (!docColumns.some((c) => c.name === 'needs_ocr')) {
+    db.exec(`ALTER TABLE documents ADD COLUMN needs_ocr INTEGER NOT NULL DEFAULT 0;`);
+  }
+
   const stmtListDocs = db.prepare(`
     SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
-           toc_json, progress_section, created_at, last_opened_at
+           needs_ocr, toc_json, progress_section, created_at, last_opened_at
     FROM documents
     ORDER BY COALESCE(last_opened_at, created_at) DESC, created_at DESC
   `);
 
   const stmtGetDocById = db.prepare(`
     SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
-           toc_json, progress_section, created_at, last_opened_at
+           needs_ocr, toc_json, progress_section, created_at, last_opened_at
     FROM documents
     WHERE id = ?
   `);
 
   const stmtGetDocBySha = db.prepare(`
     SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
-           toc_json, progress_section, created_at, last_opened_at
+           needs_ocr, toc_json, progress_section, created_at, last_opened_at
     FROM documents
     WHERE sha256 = ?
   `);
@@ -310,9 +323,9 @@ export function createDatabase(dbPath: string): DatabaseService {
   const stmtInsertDoc = db.prepare(`
     INSERT INTO documents (
       id, title, author, format, storage_key, sha256, byte_size, page_count,
-      toc_json, progress_section, created_at, last_opened_at
+      needs_ocr, toc_json, progress_section, created_at, last_opened_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
   `);
 
   const stmtUpdateProgress = db.prepare(`
@@ -365,6 +378,15 @@ export function createDatabase(dbPath: string): DatabaseService {
            content_md, caption, asset_key, visual_prompt, model_used, created_at
     FROM explanations
     WHERE cache_key = ?
+  `);
+
+  const stmtGetLatestTextExp = db.prepare(`
+    SELECT id, highlight_id, cache_key, modality, variant, prompt_version,
+           content_md, caption, asset_key, visual_prompt, model_used, created_at
+    FROM explanations
+    WHERE highlight_id = ? AND modality = 'text'
+    ORDER BY created_at DESC
+    LIMIT 1
   `);
 
   const stmtListExpForHighlight = db.prepare(`
@@ -453,6 +475,7 @@ export function createDatabase(dbPath: string): DatabaseService {
   function insertDocument(input: InsertDocumentInput): DocumentRecord {
     const id = input.id ?? crypto.randomUUID();
     const now = new Date().toISOString();
+    const initialProgress = input.format === 'pdf' ? 1 : 0;
     stmtInsertDoc.run(
       id,
       input.title,
@@ -462,7 +485,9 @@ export function createDatabase(dbPath: string): DatabaseService {
       input.sha256,
       input.byteSize,
       input.pageCount ?? null,
+      input.needsOcr ? 1 : 0,
       JSON.stringify(input.toc),
+      initialProgress,
       now,
     );
     return getDocumentById(id)!;
@@ -542,6 +567,11 @@ export function createDatabase(dbPath: string): DatabaseService {
 
   function getExplanationByCacheKey(cacheKey: string): StoredExplanation | null {
     const row = stmtGetExpByCacheKey.get(cacheKey) as unknown as ExplanationRow | undefined;
+    return row ? mapStoredExplanation(row) : null;
+  }
+
+  function getLatestTextExplanationForHighlight(highlightId: string): StoredExplanation | null {
+    const row = stmtGetLatestTextExp.get(highlightId) as unknown as ExplanationRow | undefined;
     return row ? mapStoredExplanation(row) : null;
   }
 
@@ -660,6 +690,7 @@ export function createDatabase(dbPath: string): DatabaseService {
     deleteHighlight,
     getExplanationById,
     getExplanationByCacheKey,
+    getLatestTextExplanationForHighlight,
     insertExplanation,
     replaceExplanationByCacheKey,
     listMessagesForHighlight,

@@ -17,11 +17,10 @@ export async function consumeSseStream(
   let buffer = '';
 
   const dispatchBlock = (rawBlock: string) => {
-    const block = rawBlock.replace(/\r\n/g, '\n');
     let eventName = 'message';
     const dataLines: string[] = [];
 
-    for (const line of block.split('\n')) {
+    for (const line of rawBlock.split('\n')) {
       if (line.startsWith('event:')) {
         eventName = line.slice(6).trim();
       } else if (line.startsWith('data:')) {
@@ -40,7 +39,7 @@ export async function consumeSseStream(
       const { value, done } = await reader.read();
       if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
       let separatorIndex = buffer.indexOf('\n\n');
       while (separatorIndex !== -1) {
         const block = buffer.slice(0, separatorIndex);
@@ -52,7 +51,7 @@ export async function consumeSseStream(
       }
     }
 
-    buffer += decoder.decode();
+    buffer += decoder.decode().replace(/\r\n/g, '\n');
     if (buffer.trim().length > 0) {
       dispatchBlock(buffer);
     }

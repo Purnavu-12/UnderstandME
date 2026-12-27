@@ -46,6 +46,7 @@ export interface DocumentSummary {
   format: DocumentFormat;
   byteSize: number;
   pageCount: number | null;
+  needsOcr: boolean;
   progressSection: number;
   createdAt: string;
   lastOpenedAt: string | null;

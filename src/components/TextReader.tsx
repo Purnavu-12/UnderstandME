@@ -578,10 +578,17 @@ export function TextReader({
                 setFollowupDraftText(streamed);
               }
             } else if (evt.event === 'done') {
-              const payload = JSON.parse(evt.data) as { assistantMessage?: ExplanationMessage };
-              if (payload.assistantMessage) {
-                setMessages((prev) => [...prev, payload.assistantMessage!]);
-              }
+              const payload = JSON.parse(evt.data) as {
+                userMessage?: ExplanationMessage;
+                assistantMessage?: ExplanationMessage;
+              };
+              setMessages((prev) => {
+                const withoutPending = prev.filter((m) => !m.id.startsWith('pending-'));
+                const next = [...withoutPending];
+                if (payload.userMessage) next.push(payload.userMessage);
+                if (payload.assistantMessage) next.push(payload.assistantMessage);
+                return next;
+              });
               setFollowupDraftText('');
               setFollowupStatus('ready');
               void refreshHighlights();
@@ -594,6 +601,7 @@ export function TextReader({
         );
       } catch (err) {
         if (controller.signal.aborted) return;
+        setMessages((prev) => prev.filter((m) => !m.id.startsWith('pending-')));
         setFollowupStatus('error');
         setFollowupDraftText('');
         setFollowupError(err instanceof Error ? err.message : 'Failed to answer follow-up.');
@@ -684,7 +692,11 @@ export function TextReader({
               <p className="truncate font-serif text-base font-semibold leading-tight">{doc.title}</p>
               <p className="reader-muted text-[11px] uppercase tracking-wider">
                 {doc.format}
-                {highlights.length > 0 ? ` · ${highlights.length} highlight${highlights.length === 1 ? '' : 's'}` : ''}
+                {highlights.length > 0 && (
+                  <span className="hidden sm:inline">
+                    {` · ${highlights.length} highlight${highlights.length === 1 ? '' : 's'}`}
+                  </span>
+                )}
               </p>
             </div>
           </div>

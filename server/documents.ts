@@ -2,9 +2,16 @@ import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import { MAX_UPLOAD_BYTES } from '../shared/types.ts';
+import { MAX_UPLOAD_BYTES, type DocumentFormat, type TocEntry } from '../shared/types.ts';
 import type { DatabaseService } from './db.ts';
-import { isValidUuid, UploadValidationError, validateTextUpload } from './security.ts';
+import { inspectPdfBuffer, PdfParseError } from './pdf.ts';
+import {
+  isValidUuid,
+  resolveSupportedUploadFormat,
+  UploadValidationError,
+  validatePdfUpload,
+  validateTextUpload,
+} from './security.ts';
 import type { StorageService } from './storage.ts';
 
 const progressSchema = z.object({
@@ -42,18 +49,64 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
     });
   }
 
-  router.post('/upload', handleUploadMiddleware, (req, res) => {
+  router.post('/upload', handleUploadMiddleware, async (req, res) => {
     const file = req.file;
     if (!file) {
       res.status(400).json({ error: 'Multipart file field "file" is required.' });
       return;
     }
 
-    let validated;
+    let format: Extract<DocumentFormat, 'txt' | 'md' | 'pdf'>;
+    let sha256: string;
+    let byteSize: number;
+    let title: string;
+    let author: string | null = null;
+    let pageCount: number | null = null;
+    let needsOcr = false;
+    let toc: TocEntry[] = [];
+
     try {
-      validated = validateTextUpload(file.originalname, file.buffer);
+      format = resolveSupportedUploadFormat(file.originalname);
+
+      if (format === 'pdf') {
+        const precheck = validatePdfUpload(file.originalname, file.buffer);
+        sha256 = precheck.sha256;
+        byteSize = precheck.byteSize;
+
+        // Deduplicate identical PDFs before parsing.
+        const existingPdf = db.getDocumentBySha256(sha256);
+        if (existingPdf) {
+          res.status(200).json({
+            document: existingPdf,
+            deduplicated: true,
+          });
+          return;
+        }
+
+        const parsed = await inspectPdfBuffer(file.buffer, file.originalname);
+        title = parsed.title;
+        author = parsed.author;
+        pageCount = parsed.pageCount;
+        needsOcr = parsed.needsOcr;
+        toc = parsed.toc;
+      } else {
+        const validated = validateTextUpload(file.originalname, file.buffer);
+        sha256 = validated.sha256;
+        byteSize = validated.byteSize;
+        title = validated.title;
+        toc = validated.toc;
+
+        const existingText = db.getDocumentBySha256(sha256);
+        if (existingText) {
+          res.status(200).json({
+            document: existingText,
+            deduplicated: true,
+          });
+          return;
+        }
+      }
     } catch (err) {
-      if (err instanceof UploadValidationError) {
+      if (err instanceof UploadValidationError || err instanceof PdfParseError) {
         res.status(err.status).json({ error: err.message });
         return;
       }
@@ -61,31 +114,23 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       return;
     }
 
-    const existing = db.getDocumentBySha256(validated.sha256);
-    if (existing) {
-      res.status(200).json({
-        document: existing,
-        deduplicated: true,
-      });
-      return;
-    }
-
     const id = crypto.randomUUID();
-    const filename = `${id}.${validated.format}`;
+    const filename = `${id}.${format}`;
     let storageKey: string | null = null;
 
     try {
       storageKey = storage.writeFileAtomic('uploads', filename, file.buffer);
       const document = db.insertDocument({
         id,
-        title: validated.title,
-        author: null,
-        format: validated.format,
+        title,
+        author,
+        format,
         storageKey,
-        sha256: validated.sha256,
-        byteSize: validated.byteSize,
-        pageCount: null,
-        toc: validated.toc,
+        sha256,
+        byteSize,
+        pageCount,
+        needsOcr,
+        toc,
       });
 
       res.status(201).json({
@@ -93,7 +138,6 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
         deduplicated: false,
       });
     } catch (err) {
-      // Handle rare concurrent duplicate insert gracefully.
       if (storageKey) {
         try {
           storage.deleteFileIfExists(storageKey);
@@ -101,7 +145,7 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
           // ignore rollback cleanup failure
         }
       }
-      const concurrent = db.getDocumentBySha256(validated.sha256);
+      const concurrent = db.getDocumentBySha256(sha256);
       if (concurrent) {
         res.status(200).json({
           document: concurrent,
@@ -163,13 +207,28 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       return;
     }
 
-    if (document.format !== 'txt' && document.format !== 'md') {
-      res.status(400).json({ error: `Document format "${document.format}" is not yet supported for streaming.` });
+    if (document.format !== 'txt' && document.format !== 'md' && document.format !== 'pdf') {
+      res.status(400).json({
+        error: `Document format "${document.format}" is not yet supported for streaming.`,
+      });
       return;
     }
 
     if (!storage.exists(document.storageKey)) {
       res.status(404).json({ error: 'Stored document file is missing.' });
+      return;
+    }
+
+    if (document.format === 'pdf') {
+      const absPath = storage.resolveSafePath(document.storageKey);
+      res.sendFile(absPath, {
+        acceptRanges: true,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        },
+      });
       return;
     }
 
@@ -207,12 +266,18 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       return;
     }
 
-    const updated = db.updateDocumentProgress(id, parsed.data.section);
-    if (!updated) {
+    const existing = db.getDocumentById(id);
+    if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
 
+    let nextSection = parsed.data.section;
+    if (existing.format === 'pdf' && existing.pageCount && existing.pageCount > 0) {
+      nextSection = Math.min(Math.max(1, nextSection), existing.pageCount);
+    }
+
+    const updated = db.updateDocumentProgress(id, nextSection);
     res.json({ document: updated });
   });
 

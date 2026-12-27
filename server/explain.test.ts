@@ -50,6 +50,8 @@ describe('server/explain', () => {
   let aiEnabled: boolean;
   let failFirstPlanJson: boolean;
   let slowStream: boolean;
+  let streamErrorMessage: string | null;
+  let imageErrorMessage: string | null;
 
   beforeEach(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'understandme-m2-test-'));
@@ -77,6 +79,8 @@ describe('server/explain', () => {
     aiEnabled = true;
     failFirstPlanJson = false;
     slowStream = false;
+    streamErrorMessage = null;
+    imageErrorMessage = null;
 
     const mockAI: AIClient = {
       models: {
@@ -96,6 +100,9 @@ describe('server/explain', () => {
             };
           }
           imageCalls += 1;
+          if (imageErrorMessage) {
+            throw new Error(imageErrorMessage);
+          }
           return {
             candidates: [
               {
@@ -115,6 +122,9 @@ describe('server/explain', () => {
         },
         async generateContentStream() {
           streamCalls += 1;
+          if (streamErrorMessage) {
+            throw new Error(streamErrorMessage);
+          }
           return (async function* () {
             yield { text: '### Direct Meaning in This Passage\nGrounds claims ' };
             if (slowStream) {
@@ -394,5 +404,52 @@ describe('server/explain', () => {
     expect(delDoc.status).toBe(200);
     expect(fs.readdirSync(assetsDir)).toHaveLength(0);
     expect(fs.readdirSync(path.join(tempDir, 'uploads'))).toHaveLength(0);
+  });
+
+  it('does not persist orphan user message on followup error and formats 429 limit:0 hint', async () => {
+    const expRes = await fetch(`${baseUrl}/api/explain/text`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        documentId: docId,
+        locator: { section: 0, exact: 'Epistemic humility', prefix: '', suffix: '' },
+        surroundingContext: 'Epistemic humility keeps readers grounded.',
+        level: 'standard',
+      }),
+    });
+    const expDone = (await parseSse(expRes)).find((e) => e.event === 'done');
+    const highlightId = expDone!.data.highlightId;
+
+    streamErrorMessage = 'Upstream temporary failure';
+    const failFollow = await fetch(`${baseUrl}/api/explain/text/followup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ highlightId, question: 'Will this be orphaned?' }),
+    });
+    const failEvents = await parseSse(failFollow);
+    expect(failEvents.some((e) => e.event === 'error')).toBe(true);
+    expect(db.listMessagesForHighlight(highlightId)).toHaveLength(0);
+
+    streamErrorMessage = null;
+    imageErrorMessage = JSON.stringify({
+      error: {
+        code: 429,
+        status: 'RESOURCE_EXHAUSTED',
+        message: 'Quota exceeded, limit: 0, model: gemini-3.1-flash-lite-image',
+      },
+    });
+    const quotaRes = await fetch(`${baseUrl}/api/explain/image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        documentId: docId,
+        locator: { section: 0, exact: 'Epistemic humility', prefix: '', suffix: '' },
+        surroundingContext: 'Epistemic humility keeps readers grounded.',
+        style: 'diagram',
+      }),
+    });
+    expect(quotaRes.status).toBe(429);
+    const quotaJson = await quotaRes.json();
+    expect(quotaJson.error).toMatch(/billing-enabled/i);
   });
 });

@@ -230,3 +230,22 @@
   padding: 0.1em 0.3em;
   border-radius: 0.2em;
 }
+
+/* PDF.js canvas theme filters (subtle so textLayer selection stays legible) */
+.reader-shell[data-reader-theme="sepia"] .pdf-canvas {
+  filter: sepia(0.24) brightness(0.97) contrast(0.96);
+}
+
+.reader-shell[data-reader-theme="dark"] .pdf-canvas {
+  filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
+}
+
+.pdf-page-stage .textLayer {
+  user-select: text;
+  line-height: 1;
+}
+
+.pdf-page-stage .textLayer ::selection {
+  background: rgba(250, 225, 37, 0.48);
+  color: transparent;
+}

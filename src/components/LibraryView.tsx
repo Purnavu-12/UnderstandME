@@ -176,7 +176,7 @@ export function LibraryView({
             .
           </h1>
           <p className="mt-4 text-base leading-7 text-[var(--color-muted)]">
-            Import local plain text or Markdown documents into your private library. Files stay in{' '}
+            Import local plain text, Markdown, or PDF documents into your private library. Files stay in{' '}
             <code className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs">data/</code> and index into built-in
             SQLite—no accounts and no background AI calls.
           </p>
@@ -198,18 +198,18 @@ export function LibraryView({
           >
             <Upload className="h-6 w-6 text-[var(--color-muted)]" />
             <p className="mt-3 text-sm font-medium text-[var(--color-ink)]">
-              {isUploading ? 'Uploading document…' : 'Drop a .txt or .md file here'}
+              {isUploading ? 'Uploading document…' : 'Drop a .txt, .md, or .pdf file here'}
             </p>
             <p className="mt-1 text-xs text-[var(--color-muted)]">
-              UTF-8 only · up to 25 MB · SHA-256 deduplicated (PDF in M3, EPUB in M4)
+              UTF-8 .txt / .md or .pdf · up to 25 MB · SHA-256 deduplicated (EPUB in M4)
             </p>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".txt,.md,.markdown"
+              accept=".txt,.md,.markdown,.pdf"
               onChange={handleInputChange}
               className="sr-only"
-              aria-label="Choose a text or Markdown file"
+              aria-label="Choose a text, Markdown, or PDF file"
             />
             <button
               type="button"
@@ -277,18 +277,29 @@ export function LibraryView({
                       onClick={() => onOpen(doc.id)}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate font-serif text-lg font-semibold text-[var(--color-ink)] hover:underline">
                           {doc.title}
                         </span>
                         <span className="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-stone-700">
                           {doc.format}
                         </span>
+                        {doc.needsOcr && (
+                          <span className="shrink-0 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                            Scanned / Needs OCR
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-[var(--color-muted)]">
-                        {formatBytes(doc.byteSize)} · Added {formatDate(doc.createdAt)}
+                        {formatBytes(doc.byteSize)}
+                        {doc.pageCount ? ` · ${doc.pageCount} page${doc.pageCount === 1 ? '' : 's'}` : ''}
+                        {` · Added ${formatDate(doc.createdAt)}`}
                         {doc.lastOpenedAt ? ` · Opened ${formatDate(doc.lastOpenedAt)}` : ''}
-                        {doc.progressSection > 0 ? ` · Section ${doc.progressSection}` : ''}
+                        {doc.progressSection > 0
+                          ? doc.format === 'pdf'
+                            ? ` · Page ${doc.progressSection}`
+                            : ` · Section ${doc.progressSection}`
+                          : ''}
                       </p>
                     </button>
 

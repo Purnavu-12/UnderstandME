@@ -51,8 +51,7 @@ describe('server/security', () => {
     expect(extractMarkdownToc('No headings here')).toEqual([]);
   });
 
-  it('rejects .pdf and .epub with explicit M3/M4 messages', () => {
-    expect(() => validateTextUpload('book.pdf', Buffer.from('%PDF-1.7'))).toThrow(/M3/);
+  it('rejects .epub with explicit M4 message and unsupported extensions', () => {
     expect(() => validateTextUpload('book.epub', Buffer.from('PK'))).toThrow(/M4/);
     expect(() => validateTextUpload('notes.docx', Buffer.from('hello'))).toThrow(
       UploadValidationError,
