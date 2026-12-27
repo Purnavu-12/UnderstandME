@@ -4,9 +4,41 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
+import { createDatabase } from './server/db.ts';
+import { createDocumentsRouter } from './server/documents.ts';
+import { createStorage } from './server/storage.ts';
 
-dotenv.config({ path: '.env.local' });
-dotenv.config({ path: '.env' });
+function getRuntimeDir(): string {
+  return typeof __dirname !== 'undefined'
+    ? __dirname
+    : path.dirname(fileURLToPath(import.meta.url));
+}
+
+function resolveProjectRoot(runtimeDir: string): string {
+  return path.basename(runtimeDir) === 'dist'
+    ? path.dirname(runtimeDir)
+    : runtimeDir;
+}
+
+function resolveDistPath(runtimeDir: string): string {
+  return path.basename(runtimeDir) === 'dist'
+    ? runtimeDir
+    : path.join(runtimeDir, 'dist');
+}
+
+function resolveDataDir(projectRoot: string): string {
+  const configured = (process.env.DATA_DIR || '').trim();
+  if (!configured) {
+    return path.join(projectRoot, 'data');
+  }
+  return path.isAbsolute(configured) ? configured : path.resolve(projectRoot, configured);
+}
+
+const RUNTIME_DIR = getRuntimeDir();
+const PROJECT_ROOT = resolveProjectRoot(RUNTIME_DIR);
+
+dotenv.config({ path: path.join(PROJECT_ROOT, '.env.local') });
+dotenv.config({ path: path.join(PROJECT_ROOT, '.env') });
 
 const ALLOWED_MODEL_RE = /^(?!.*\.\.)(gemini-|imagen-)[a-zA-Z0-9._-]{1,64}$/;
 function assertAllowedModel(model: string): string {
@@ -73,25 +105,20 @@ function parseTrustProxy(rawValue: string | undefined): boolean | number | strin
   return rawValue!.trim();
 }
 
-function getRuntimeDir(): string {
-  return typeof __dirname !== 'undefined'
-    ? __dirname
-    : path.dirname(fileURLToPath(import.meta.url));
-}
-
-function resolveDistPath(runtimeDir: string): string {
-  return path.basename(runtimeDir) === 'dist'
-    ? runtimeDir
-    : path.join(runtimeDir, 'dist');
-}
-
 async function startServer() {
   const app = express();
   app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
-  const PORT = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: '10mb' }));
-  app.use(express.urlencoded({ limit: '10mb', extended: true }));
+  const PORT = Number(process.env.PORT) || 3000;
+  const HOST = (process.env.HOST || '').trim() || '127.0.0.1';
+  const dataDir = resolveDataDir(PROJECT_ROOT);
+
+  const storage = createStorage(dataDir);
+  storage.ensureStorageReady();
+  const db = createDatabase(path.join(dataDir, 'understandme.sqlite'));
+
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ limit: '1mb', extended: true }));
   app.use((req, _res, next) => {
     if (req.body && typeof req.body === 'object') {
       req.body = stripHttpOptions(req.body);
@@ -103,8 +130,8 @@ async function startServer() {
     res.json({
       ok: true,
       aiConfigured: getApiKey().length > 0,
-      storageReady: false,
-      dbReady: false,
+      storageReady: storage.isStorageReady(),
+      dbReady: db.isReady(),
       nodeVersion: process.version,
       models: {
         text: TEXT_MODEL,
@@ -112,6 +139,8 @@ async function startServer() {
       },
     });
   });
+
+  app.use('/api/documents', createDocumentsRouter(db, storage));
 
   app.post('/api/generate-image', async (req, res) => {
     try {
@@ -233,9 +262,8 @@ async function startServer() {
     });
   });
 
-  const runtimeDir = getRuntimeDir();
   const isProdMode =
-    process.env.NODE_ENV === 'production' || path.basename(runtimeDir) === 'dist';
+    process.env.NODE_ENV === 'production' || path.basename(RUNTIME_DIR) === 'dist';
 
   if (!isProdMode) {
     const vite = await createViteServer({
@@ -244,7 +272,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = resolveDistPath(runtimeDir);
+    const distPath = resolveDistPath(RUNTIME_DIR);
     app.use(['/server.cjs', '/server.cjs.map'], (_req, res) => res.status(404).end());
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
@@ -252,9 +280,19 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = () => {
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 startServer();

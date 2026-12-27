@@ -16,7 +16,7 @@ Rebranded from legacy prototype names (`react-example`, `Noodle Knows`, `Interac
 2. **EPUB support via `foliate-js` next** — built on the same library/storage/reader contract.
 
 ### Phase 2 (Deferred)
-- Video understanding and timestamped media workflows.
+- Dual-track passage video explanations (Track A programmatic animated explainers + Track B Veo generative clips), async jobs, OCR for scanned PDFs, flashcards/quizzes, and whole-book grounding.
 
 ## Architecture Principles
 - Keep server endpoints behind explicit validation and JSON error contracts; unmatched `/api/*` paths return HTTP 404 JSON rather than SPA HTML.
@@ -25,5 +25,5 @@ Rebranded from legacy prototype names (`react-example`, `Noodle Knows`, `Interac
 - Maintain strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`), Vite production build, and Vitest test coverage.
 
 ## Milestones
-- **M0 — Baseline Cleanup (Active)**: git baseline snapshot, docs, rebrand, Windows-safe scripts, strict TS, Vitest harness, server hygiene (`/api/health`, dotenv, env-driven `trust proxy`, `/api/*` 404 JSON, bundle-relative `dist/`), clean editorial `UnderstandME` UI shell.
-- **M1 — Foundation & TXT/MD Slice (Next)**: `shared/types.ts`, `server/db.ts` (`node:sqlite`), `server/storage.ts` (`data/`), upload + TXT/MD ingestion and reading flow.
+- **M0 — Baseline Cleanup (Done)**: git baseline snapshot, docs, rebrand, Windows-safe scripts, strict TS, Vitest harness, server hygiene (`/api/health`, dotenv, env-driven `trust proxy`, `/api/*` 404 JSON, bundle-relative `dist/`), clean editorial `UnderstandME` UI shell.
+- **M1 — Foundation & TXT/MD Slice (Active)**: `shared/types.ts`, `server/db.ts` (`node:sqlite`), `server/storage.ts` (`data/`), upload validation/dedupe API, library view, TXT/MD reader, and deliberate `SelectionPopover`.

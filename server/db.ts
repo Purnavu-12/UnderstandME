@@ -1,0 +1,387 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  DocumentFormat,
+  DocumentRecord,
+  DocumentSummary,
+  ExplanationModality,
+  TocEntry,
+} from '../shared/types.ts';
+
+interface DocumentRow {
+  id: string;
+  title: string;
+  author: string | null;
+  format: string;
+  storage_key: string;
+  sha256: string;
+  byte_size: number;
+  page_count: number | null;
+  toc_json: string;
+  progress_section: number;
+  created_at: string;
+  last_opened_at: string | null;
+}
+
+export interface InsertDocumentInput {
+  id?: string;
+  title: string;
+  author?: string | null;
+  format: DocumentFormat;
+  storageKey: string;
+  sha256: string;
+  byteSize: number;
+  pageCount?: number | null;
+  toc: TocEntry[];
+}
+
+export interface InsertHighlightInput {
+  id?: string;
+  documentId: string;
+  section: number;
+  exact: string;
+  prefix: string;
+  suffix: string;
+  surroundingContext: string;
+}
+
+export interface InsertExplanationInput {
+  id?: string;
+  highlightId: string;
+  cacheKey: string;
+  modality: ExplanationModality;
+  variant: string;
+  promptVersion: string;
+  contentMd: string | null;
+  caption: string | null;
+  assetKey: string | null;
+  visualPrompt: string | null;
+  modelUsed: string | null;
+}
+
+export interface InsertExplanationMessageInput {
+  id?: string;
+  highlightId: string;
+  role: 'user' | 'assistant';
+  contentMd: string;
+}
+
+export interface DatabaseService {
+  readonly dbPath: string;
+  isReady(): boolean;
+  listDocuments(): DocumentSummary[];
+  getDocumentById(id: string): DocumentRecord | null;
+  getDocumentBySha256(sha256: string): DocumentRecord | null;
+  insertDocument(input: InsertDocumentInput): DocumentRecord;
+  updateDocumentProgress(id: string, section: number): DocumentRecord | null;
+  deleteDocument(id: string): DocumentRecord | null;
+  insertHighlight(input: InsertHighlightInput): { id: string };
+  insertExplanation(input: InsertExplanationInput): { id: string };
+  insertExplanationMessage(input: InsertExplanationMessageInput): { id: string };
+  countDocumentRelations(documentId: string): {
+    highlights: number;
+    explanations: number;
+    messages: number;
+  };
+  close(): void;
+}
+
+function parseToc(raw: string): TocEntry[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as TocEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapSummary(row: DocumentRow): DocumentSummary {
+  return {
+    id: row.id,
+    title: row.title,
+    author: row.author,
+    format: row.format as DocumentFormat,
+    byteSize: row.byte_size,
+    pageCount: row.page_count,
+    progressSection: row.progress_section,
+    createdAt: row.created_at,
+    lastOpenedAt: row.last_opened_at,
+  };
+}
+
+function mapRecord(row: DocumentRow): DocumentRecord {
+  return {
+    ...mapSummary(row),
+    storageKey: row.storage_key,
+    sha256: row.sha256,
+    toc: parseToc(row.toc_json),
+  };
+}
+
+export function createDatabase(dbPath: string): DatabaseService {
+  const resolvedPath = path.resolve(dbPath);
+  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+
+  const db = new DatabaseSync(resolvedPath);
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    PRAGMA journal_mode = WAL;
+
+    CREATE TABLE IF NOT EXISTS documents (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      author TEXT,
+      format TEXT NOT NULL,
+      storage_key TEXT NOT NULL,
+      sha256 TEXT NOT NULL UNIQUE,
+      byte_size INTEGER NOT NULL,
+      page_count INTEGER,
+      toc_json TEXT NOT NULL DEFAULT '[]',
+      progress_section INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      last_opened_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS highlights (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      section INTEGER NOT NULL DEFAULT 0,
+      exact TEXT NOT NULL,
+      prefix TEXT NOT NULL DEFAULT '',
+      suffix TEXT NOT NULL DEFAULT '',
+      surrounding_context TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS explanations (
+      id TEXT PRIMARY KEY,
+      highlight_id TEXT NOT NULL,
+      cache_key TEXT NOT NULL UNIQUE,
+      modality TEXT NOT NULL,
+      variant TEXT NOT NULL,
+      prompt_version TEXT NOT NULL,
+      content_md TEXT,
+      caption TEXT,
+      asset_key TEXT,
+      visual_prompt TEXT,
+      model_used TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (highlight_id) REFERENCES highlights(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS explanation_messages (
+      id TEXT PRIMARY KEY,
+      highlight_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content_md TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (highlight_id) REFERENCES highlights(id) ON DELETE CASCADE
+    );
+  `);
+
+  const stmtListDocs = db.prepare(`
+    SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
+           toc_json, progress_section, created_at, last_opened_at
+    FROM documents
+    ORDER BY COALESCE(last_opened_at, created_at) DESC, created_at DESC
+  `);
+
+  const stmtGetDocById = db.prepare(`
+    SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
+           toc_json, progress_section, created_at, last_opened_at
+    FROM documents
+    WHERE id = ?
+  `);
+
+  const stmtGetDocBySha = db.prepare(`
+    SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
+           toc_json, progress_section, created_at, last_opened_at
+    FROM documents
+    WHERE sha256 = ?
+  `);
+
+  const stmtInsertDoc = db.prepare(`
+    INSERT INTO documents (
+      id, title, author, format, storage_key, sha256, byte_size, page_count,
+      toc_json, progress_section, created_at, last_opened_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+  `);
+
+  const stmtUpdateProgress = db.prepare(`
+    UPDATE documents
+    SET progress_section = ?, last_opened_at = ?
+    WHERE id = ?
+  `);
+
+  const stmtDeleteDoc = db.prepare(`DELETE FROM documents WHERE id = ?`);
+
+  const stmtInsertHighlight = db.prepare(`
+    INSERT INTO highlights (
+      id, document_id, section, exact, prefix, suffix, surrounding_context, created_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const stmtInsertExplanation = db.prepare(`
+    INSERT INTO explanations (
+      id, highlight_id, cache_key, modality, variant, prompt_version,
+      content_md, caption, asset_key, visual_prompt, model_used, created_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const stmtInsertMessage = db.prepare(`
+    INSERT INTO explanation_messages (id, highlight_id, role, content_md, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+
+  const stmtCountHighlights = db.prepare(
+    `SELECT COUNT(*) AS count FROM highlights WHERE document_id = ?`,
+  );
+  const stmtCountExplanations = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM explanations e
+    INNER JOIN highlights h ON h.id = e.highlight_id
+    WHERE h.document_id = ?
+  `);
+  const stmtCountMessages = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM explanation_messages m
+    INNER JOIN highlights h ON h.id = m.highlight_id
+    WHERE h.document_id = ?
+  `);
+
+  function isReady(): boolean {
+    try {
+      const row = db.prepare('SELECT 1 AS ok').get() as { ok: number } | undefined;
+      return row?.ok === 1;
+    } catch {
+      return false;
+    }
+  }
+
+  function listDocuments(): DocumentSummary[] {
+    const rows = stmtListDocs.all() as unknown as DocumentRow[];
+    return rows.map(mapSummary);
+  }
+
+  function getDocumentById(id: string): DocumentRecord | null {
+    const row = stmtGetDocById.get(id) as unknown as DocumentRow | undefined;
+    return row ? mapRecord(row) : null;
+  }
+
+  function getDocumentBySha256(sha256: string): DocumentRecord | null {
+    const row = stmtGetDocBySha.get(sha256) as unknown as DocumentRow | undefined;
+    return row ? mapRecord(row) : null;
+  }
+
+  function insertDocument(input: InsertDocumentInput): DocumentRecord {
+    const id = input.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    stmtInsertDoc.run(
+      id,
+      input.title,
+      input.author ?? null,
+      input.format,
+      input.storageKey,
+      input.sha256,
+      input.byteSize,
+      input.pageCount ?? null,
+      JSON.stringify(input.toc),
+      now,
+    );
+    return getDocumentById(id)!;
+  }
+
+  function updateDocumentProgress(id: string, section: number): DocumentRecord | null {
+    const now = new Date().toISOString();
+    const result = stmtUpdateProgress.run(section, now, id);
+    if (Number(result.changes) === 0) return null;
+    return getDocumentById(id);
+  }
+
+  function deleteDocument(id: string): DocumentRecord | null {
+    const existing = getDocumentById(id);
+    if (!existing) return null;
+    stmtDeleteDoc.run(id);
+    return existing;
+  }
+
+  function insertHighlight(input: InsertHighlightInput): { id: string } {
+    const id = input.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    stmtInsertHighlight.run(
+      id,
+      input.documentId,
+      input.section,
+      input.exact,
+      input.prefix,
+      input.suffix,
+      input.surroundingContext,
+      now,
+    );
+    return { id };
+  }
+
+  function insertExplanation(input: InsertExplanationInput): { id: string } {
+    const id = input.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    stmtInsertExplanation.run(
+      id,
+      input.highlightId,
+      input.cacheKey,
+      input.modality,
+      input.variant,
+      input.promptVersion,
+      input.contentMd,
+      input.caption,
+      input.assetKey,
+      input.visualPrompt,
+      input.modelUsed,
+      now,
+    );
+    return { id };
+  }
+
+  function insertExplanationMessage(input: InsertExplanationMessageInput): { id: string } {
+    const id = input.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    stmtInsertMessage.run(id, input.highlightId, input.role, input.contentMd, now);
+    return { id };
+  }
+
+  function countDocumentRelations(documentId: string) {
+    const h = stmtCountHighlights.get(documentId) as { count: number };
+    const e = stmtCountExplanations.get(documentId) as { count: number };
+    const m = stmtCountMessages.get(documentId) as { count: number };
+    return {
+      highlights: Number(h.count),
+      explanations: Number(e.count),
+      messages: Number(m.count),
+    };
+  }
+
+  function close(): void {
+    db.close();
+  }
+
+  return {
+    dbPath: resolvedPath,
+    isReady,
+    listDocuments,
+    getDocumentById,
+    getDocumentBySha256,
+    insertDocument,
+    updateDocumentProgress,
+    deleteDocument,
+    insertHighlight,
+    insertExplanation,
+    insertExplanationMessage,
+    countDocumentRelations,
+    close,
+  };
+}
