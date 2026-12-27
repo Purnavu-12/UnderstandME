@@ -1,0 +1,459 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import { ArrowLeft, BookOpen, Download, List, Minus, Moon, Plus, Sun } from 'lucide-react';
+import type { DocumentRecord, ReadingTheme } from '../../shared/types.ts';
+import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
+import { buildHeadingLineToSectionMap } from '../lib/heading-ids.ts';
+import {
+  computeHighlightOverlays,
+  type HighlightOverlayItem,
+} from '../lib/highlight-overlay.ts';
+import { extractSelectionEvent } from '../lib/selection.ts';
+import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { SelectionPopover } from './SelectionPopover.tsx';
+
+interface TextReaderProps {
+  document: DocumentRecord;
+  content: string;
+  loading: boolean;
+  error: string | null;
+  aiConfigured: boolean;
+  onBack: () => void;
+  onProgressChange: (section: number) => void;
+}
+
+const THEME_STORAGE_KEY = 'understandme.theme';
+const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
+const MIN_FONT_SIZE = 15;
+const MAX_FONT_SIZE = 24;
+
+function loadTheme(): ReadingTheme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'sepia' || saved === 'dark') {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'light';
+}
+
+function loadFontSize(): number {
+  try {
+    const saved = Number(localStorage.getItem(FONT_SIZE_STORAGE_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_FONT_SIZE && saved <= MAX_FONT_SIZE) {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 18;
+}
+
+export function TextReader({
+  document: doc,
+  content,
+  loading,
+  error,
+  aiConfigured,
+  onBack,
+  onProgressChange,
+}: TextReaderProps) {
+  const articleRef = useRef<HTMLElement>(null);
+  const overlayHostRef = useRef<HTMLDivElement>(null);
+
+  const [theme, setTheme] = useState<ReadingTheme>(loadTheme);
+  const [fontSize, setFontSize] = useState<number>(loadFontSize);
+  const [showToc, setShowToc] = useState(doc.toc.length > 0);
+  const [activeSection, setActiveSection] = useState<number>(doc.progressSection);
+  const [overlays, setOverlays] = useState<HighlightOverlayItem[]>([]);
+
+  const companion = usePassageCompanion({ documentId: doc.id });
+
+  useEffect(() => {
+    setActiveSection(doc.progressSection);
+    setShowToc(doc.toc.length > 0);
+  }, [doc.id, doc.progressSection, doc.toc.length]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
+    } catch {
+      // ignore
+    }
+  }, [fontSize]);
+
+  const recomputeOverlays = useCallback(() => {
+    if (!articleRef.current || !overlayHostRef.current) {
+      setOverlays([]);
+      return;
+    }
+    setOverlays(
+      computeHighlightOverlays(articleRef.current, overlayHostRef.current, companion.highlights),
+    );
+  }, [companion.highlights]);
+
+  useLayoutEffect(() => {
+    recomputeOverlays();
+  }, [recomputeOverlays, content, fontSize, theme, showToc, companion.drawerOpen, companion.drawerWidth]);
+
+  useEffect(() => {
+    if (!articleRef.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => recomputeOverlays());
+    observer.observe(articleRef.current);
+    if (overlayHostRef.current) observer.observe(overlayHostRef.current);
+    window.addEventListener('resize', recomputeOverlays);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', recomputeOverlays);
+    };
+  }, [recomputeOverlays, content]);
+
+  const handleSelectionComplete = useCallback(() => {
+    if (!articleRef.current) return;
+    const extracted = extractSelectionEvent(articleRef.current, window.getSelection(), activeSection);
+    companion.setPopoverSelection(extracted);
+  }, [activeSection, companion]);
+
+  const handleArticleClick = useCallback(
+    (event: ReactMouseEvent<HTMLElement>) => {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      if (!overlayHostRef.current || overlays.length === 0) return;
+
+      const hostRect = overlayHostRef.current.getBoundingClientRect();
+      const x = event.clientX - hostRect.left;
+      const y = event.clientY - hostRect.top;
+
+      for (const item of overlays) {
+        const hit = item.rects.some(
+          (r) => x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height,
+        );
+        if (hit) {
+          const found = companion.highlights.find((h) => h.id === item.highlightId);
+          if (found) companion.openSavedHighlight(found);
+          return;
+        }
+      }
+    },
+    [overlays, companion],
+  );
+
+  const handleJumpToSection = useCallback(
+    (section: number) => {
+      setActiveSection(section);
+      onProgressChange(section);
+      const heading = window.document.getElementById(`heading-${section}`);
+      if (heading) heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+    [onProgressChange],
+  );
+
+  const headingLineMap = useMemo(() => buildHeadingLineToSectionMap(content), [content]);
+
+  const markdownComponents = useMemo<Components>(() => {
+    const makeHeading = (Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') => {
+      return ({ node, children }: { node?: { position?: { start?: { line?: number } } }; children?: ReactNode }) => {
+        const startLine = node?.position?.start?.line;
+        const section = startLine !== undefined ? headingLineMap.get(startLine) : undefined;
+        return (
+          <Tag id={section !== undefined ? `heading-${section}` : undefined} className="scroll-mt-24">
+            {children}
+          </Tag>
+        );
+      };
+    };
+
+    return {
+      h1: makeHeading('h1'),
+      h2: makeHeading('h2'),
+      h3: makeHeading('h3'),
+      h4: makeHeading('h4'),
+      h5: makeHeading('h5'),
+      h6: makeHeading('h6'),
+    };
+  }, [headingLineMap]);
+
+  const txtParagraphs = useMemo(() => {
+    if (doc.format !== 'txt') return [];
+    return content.split(/\r?\n\r?\n+/);
+  }, [content, doc.format]);
+
+  return (
+    <div data-reader-theme={theme} className="reader-shell flex min-h-screen flex-col transition-colors duration-200">
+      <header className="reader-header sticky top-0 z-30 border-b backdrop-blur-sm">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                companion.abortAll();
+                onBack();
+              }}
+              className="reader-btn inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Library</span>
+            </button>
+            <div className="min-w-0">
+              <p className="truncate font-serif text-sm font-semibold leading-tight sm:text-base">
+                {doc.title}
+              </p>
+              <p className="reader-muted text-[11px] uppercase tracking-wider">
+                {doc.format}
+                {companion.highlights.length > 0 && (
+                  <span className="hidden sm:inline">
+                    {` · ${companion.highlights.length} highlight${companion.highlights.length === 1 ? '' : 's'}`}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {doc.toc.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowToc((prev) => !prev)}
+                aria-label="Toggle table of contents"
+                aria-pressed={showToc}
+                className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            <div
+              className="reader-btn-group flex items-center rounded-lg border p-0.5"
+              role="group"
+              aria-label="Font size"
+            >
+              <button
+                type="button"
+                aria-label="Decrease font size"
+                onClick={() => setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1))}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-black/10"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-8 text-center font-mono text-[11px]">{fontSize}</span>
+              <button
+                type="button"
+                aria-label="Increase font size"
+                onClick={() => setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1))}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-black/10"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <a
+              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
+              aria-label="Export Markdown notes"
+              title="Export Markdown study pack"
+              className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </a>
+
+            <div
+              className="reader-btn-group flex items-center rounded-lg border p-0.5"
+              role="group"
+              aria-label="Reading theme"
+            >
+              <ThemeButton
+                active={theme === 'light'}
+                label="Light theme"
+                onClick={() => setTheme('light')}
+                icon={<Sun className="h-3.5 w-3.5" />}
+              />
+              <ThemeButton
+                active={theme === 'sepia'}
+                label="Sepia theme"
+                onClick={() => setTheme('sepia')}
+                icon={<BookOpen className="h-3.5 w-3.5" />}
+              />
+              <ThemeButton
+                active={theme === 'dark'}
+                label="Dark theme"
+                onClick={() => setTheme('dark')}
+                icon={<Moon className="h-3.5 w-3.5" />}
+              />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex flex-1">
+        <div className="mx-auto flex min-w-0 flex-1 gap-8 px-4 py-10 sm:px-6 sm:py-14">
+          {doc.toc.length > 0 && showToc && (
+            <aside aria-label="Table of contents" className="hidden w-56 shrink-0 lg:block">
+              <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2">
+                <p className="reader-muted mb-3 text-[11px] font-semibold uppercase tracking-wider">Contents</p>
+                <nav className="space-y-1">
+                  {doc.toc.map((entry) => (
+                    <button
+                      key={entry.section}
+                      type="button"
+                      onClick={() => handleJumpToSection(entry.section)}
+                      style={{ paddingLeft: `${Math.max(0, entry.level - 1) * 12 + 8}px` }}
+                      className={`block w-full rounded-md py-1.5 pr-2 text-left text-xs leading-snug transition-colors ${
+                        activeSection === entry.section
+                          ? 'bg-[var(--color-accent)] font-semibold text-stone-950'
+                          : 'reader-muted hover:bg-black/5'
+                      }`}
+                    >
+                      {entry.title}
+                    </button>
+                  ))}
+                </nav>
+              </div>
+            </aside>
+          )}
+
+          <main className="min-w-0 flex-1">
+            {loading ? (
+              <div className="reader-muted mx-auto max-w-[68ch] py-12 text-center text-sm">
+                Loading document…
+              </div>
+            ) : error ? (
+              <div className="mx-auto max-w-[68ch] rounded-lg border border-red-300 bg-red-50 px-5 py-4 text-sm text-red-900">
+                {error}
+              </div>
+            ) : (
+              <div ref={overlayHostRef} className="relative mx-auto max-w-[68ch]">
+                <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0">
+                  {overlays.map((item) =>
+                    item.rects.map((rect, idx) => (
+                      <span
+                        key={`${item.highlightId}-${idx}`}
+                        data-highlight-id={item.highlightId}
+                        style={{
+                          top: `${rect.top}px`,
+                          left: `${rect.left}px`,
+                          width: `${rect.width}px`,
+                          height: `${rect.height}px`,
+                        }}
+                        className={`absolute rounded-[2px] transition-colors ${
+                          companion.activeContext?.highlightId === item.highlightId && companion.drawerOpen
+                            ? 'bg-[var(--color-accent)]/45'
+                            : 'bg-[var(--color-accent)]/25'
+                        }`}
+                      />
+                    )),
+                  )}
+                </div>
+
+                <article
+                  ref={articleRef}
+                  onMouseUp={handleSelectionComplete}
+                  onTouchEnd={handleSelectionComplete}
+                  onKeyUp={handleSelectionComplete}
+                  onClick={handleArticleClick}
+                  style={{ fontSize: `${fontSize}px` }}
+                  className="reader-prose relative z-10 text-left font-serif leading-[1.65]"
+                >
+                  {doc.format === 'md' ? (
+                    <ReactMarkdown components={markdownComponents}>{content}</ReactMarkdown>
+                  ) : (
+                    txtParagraphs.map((para, idx) => (
+                      <p key={idx} className="whitespace-pre-wrap">
+                        {para}
+                      </p>
+                    ))
+                  )}
+                </article>
+              </div>
+            )}
+          </main>
+        </div>
+
+        <ExplanationDrawer
+          open={companion.drawerOpen}
+          drawerWidth={companion.drawerWidth}
+          onResizeWidth={companion.setDrawerWidth}
+          onClose={companion.closeDrawer}
+          aiConfigured={aiConfigured}
+          selectionText={companion.activeContext?.locator.exact ?? ''}
+          highlightId={companion.activeContext?.highlightId ?? null}
+          level={companion.level}
+          onLevelChange={companion.handleLevelChange}
+          textStatus={companion.textStatus}
+          textContent={companion.textContent}
+          textCached={companion.textCached}
+          textError={companion.textError}
+          onRetryText={companion.retryText}
+          onStopText={companion.stopText}
+          style={companion.style}
+          onStyleChange={companion.handleStyleChange}
+          imageStatus={companion.imageStatus}
+          imageRecord={companion.imageRecord}
+          imageCached={companion.imageCached}
+          imageError={companion.imageError}
+          onRetryImage={companion.retryImage}
+          onRegenerateImage={companion.regenerateImage}
+          onStopImage={companion.stopImage}
+          messages={companion.messages}
+          followupStatus={companion.followupStatus}
+          followupDraftText={companion.followupDraftText}
+          followupError={companion.followupError}
+          onAskFollowup={(q) => void companion.askFollowup(q)}
+          onStopFollowup={companion.stopFollowup}
+          onDeleteHighlight={companion.deleteActiveHighlight}
+        />
+      </div>
+
+      <SelectionPopover
+        selection={companion.popoverSelection}
+        onAction={(action) =>
+          companion.triggerActionFromPopover(action, () => window.getSelection()?.removeAllRanges())
+        }
+        onDismiss={() => {
+          companion.setPopoverSelection(null);
+          window.getSelection()?.removeAllRanges();
+        }}
+      />
+    </div>
+  );
+}
+
+interface ThemeButtonProps {
+  active: boolean;
+  label: string;
+  onClick: () => void;
+  icon: ReactNode;
+}
+
+function ThemeButton({ active, label, onClick, icon }: ThemeButtonProps) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      onClick={onClick}
+      className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+        active ? 'bg-[var(--color-accent)] text-stone-950' : 'hover:bg-black/10'
+      }`}
+    >
+      {icon}
+    </button>
+  );
+}

@@ -1,30 +1,251 @@
-@import url('https://fonts.googleapis.com/css2?family=Special+Elite&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Special Elite", ui-sans-serif, system-ui, sans-serif;
-  --color-primary-text: #333333;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-paper: #faf9f6;
+  --color-surface: #ffffff;
+  --color-ink: #1f1f1b;
+  --color-muted: #5c5b52;
+  --color-border: #e4e1d8;
+  --color-accent: #fae125;
 }
 
-body {
-  background-color: #FFFFFF;
+@layer base {
+  html,
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
 }
 
-@keyframes blink-cursor {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
-}
-
-.animate-blink-cursor {
-  animation: blink-cursor 1.06s steps(1) infinite;
-}
-
-/* Disable native selection styling */
 ::selection {
-  background-color: black;
-  color: white;
+  background-color: var(--color-accent);
+  color: var(--color-ink);
 }
+
 ::-moz-selection {
-  background-color: black;
-  color: white;
+  background-color: var(--color-accent);
+  color: var(--color-ink);
+}
+
+/* Reader theme tokens */
+.reader-shell[data-reader-theme="light"] {
+  --reader-bg: #faf9f6;
+  --reader-header-bg: rgba(255, 255, 255, 0.9);
+  --reader-ink: #1f1f1b;
+  --reader-muted: #5c5b52;
+  --reader-border: #e4e1d8;
+  --reader-code-bg: rgba(31, 31, 27, 0.06);
+}
+
+.reader-shell[data-reader-theme="sepia"] {
+  --reader-bg: #f4ecd8;
+  --reader-header-bg: rgba(244, 236, 216, 0.92);
+  --reader-ink: #3b2f1e;
+  --reader-muted: #6f5e46;
+  --reader-border: #dcd0b4;
+  --reader-code-bg: rgba(59, 47, 30, 0.08);
+}
+
+.reader-shell[data-reader-theme="dark"] {
+  --reader-bg: #161614;
+  --reader-header-bg: rgba(22, 22, 20, 0.92);
+  --reader-ink: #eceae2;
+  --reader-muted: #a19e92;
+  --reader-border: #2e2d29;
+  --reader-code-bg: rgba(255, 255, 255, 0.09);
+}
+
+.reader-shell {
+  background-color: var(--reader-bg);
+  color: var(--reader-ink);
+}
+
+.reader-header {
+  background-color: var(--reader-header-bg);
+  border-color: var(--reader-border);
+}
+
+.reader-muted {
+  color: var(--reader-muted);
+}
+
+.reader-btn,
+.reader-btn-group {
+  border-color: var(--reader-border);
+  color: var(--reader-ink);
+}
+
+.reader-btn:hover {
+  background-color: var(--reader-code-bg);
+}
+
+/* Editorial prose styles for TXT & Markdown */
+.reader-prose h1,
+.reader-prose h2,
+.reader-prose h3,
+.reader-prose h4,
+.reader-prose h5,
+.reader-prose h6 {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  margin-top: 1.9em;
+  margin-bottom: 0.6em;
+}
+
+.reader-prose h1 {
+  font-size: 2em;
+  margin-top: 0;
+}
+
+.reader-prose h2 {
+  font-size: 1.5em;
+  border-bottom: 1px solid var(--reader-border);
+  padding-bottom: 0.25em;
+}
+
+.reader-prose h3 {
+  font-size: 1.22em;
+}
+
+.reader-prose p {
+  margin-bottom: 1.15em;
+}
+
+.reader-prose ul,
+.reader-prose ol {
+  margin-bottom: 1.15em;
+  padding-left: 1.5em;
+}
+
+.reader-prose ul {
+  list-style-type: disc;
+}
+
+.reader-prose ol {
+  list-style-type: decimal;
+}
+
+.reader-prose li {
+  margin-bottom: 0.35em;
+}
+
+.reader-prose blockquote {
+  border-left: 3px solid var(--color-accent);
+  padding-left: 1em;
+  margin: 1.4em 0;
+  color: var(--reader-muted);
+  font-style: italic;
+}
+
+.reader-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+  background-color: var(--reader-code-bg);
+  padding: 0.15em 0.35em;
+  border-radius: 0.25em;
+}
+
+.reader-prose pre {
+  background-color: var(--reader-code-bg);
+  border: 1px solid var(--reader-border);
+  border-radius: 0.5em;
+  padding: 1em;
+  overflow-x: auto;
+  margin: 1.4em 0;
+  line-height: 1.5;
+}
+
+.reader-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.reader-prose a {
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent);
+  text-underline-offset: 0.18em;
+}
+
+.reader-prose hr {
+  border: 0;
+  border-top: 1px solid var(--reader-border);
+  margin: 2em 0;
+}
+
+/* Explanation drawer theme tokens & prose */
+.reader-drawer {
+  background-color: var(--reader-bg);
+  border-color: var(--reader-border);
+  color: var(--reader-ink);
+}
+
+.drawer-prose h1,
+.drawer-prose h2,
+.drawer-prose h3 {
+  font-weight: 600;
+  margin-top: 1em;
+  margin-bottom: 0.35em;
+  font-size: 0.92em;
+  line-height: 1.35;
+}
+
+.drawer-prose h1:first-child,
+.drawer-prose h2:first-child,
+.drawer-prose h3:first-child {
+  margin-top: 0;
+}
+
+.drawer-prose p {
+  margin-bottom: 0.7em;
+}
+
+.drawer-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.drawer-prose ul,
+.drawer-prose ol {
+  padding-left: 1.25em;
+  margin-bottom: 0.7em;
+}
+
+.drawer-prose ul {
+  list-style-type: disc;
+}
+
+.drawer-prose ol {
+  list-style-type: decimal;
+}
+
+.drawer-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+  background-color: var(--reader-code-bg);
+  padding: 0.1em 0.3em;
+  border-radius: 0.2em;
+}
+
+/* PDF.js canvas theme filters (subtle so textLayer selection stays legible) */
+.reader-shell[data-reader-theme="sepia"] .pdf-canvas {
+  filter: sepia(0.24) brightness(0.97) contrast(0.96);
+}
+
+.reader-shell[data-reader-theme="dark"] .pdf-canvas {
+  filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
+}
+
+.pdf-page-stage .textLayer {
+  user-select: text;
+  line-height: 1;
+}
+
+.pdf-page-stage .textLayer ::selection {
+  background: rgba(250, 225, 37, 0.48);
+  color: transparent;
 }
