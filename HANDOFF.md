@@ -1,66 +1,64 @@
 # UnderstandME — Handoff
 
 ## Active Milestone
-- **Milestone**: M1 — Foundation, Local-First Storage, Upload API, TXT/MD Reader & SelectionPopover
-- **Status**: GREEN (stopped after M1; ready for Milestone 2)
-- **Branch**: `feat/m1-storage-and-text-reader`
-- **Base SHA**: `3505978f178c4ead6200723e2a9c04a5e6c97725` (`feat/m0-baseline-cleanup`)
-- **Verified M1 Code SHA**: `659987108406be7574582d7d62b113170f994f40` (`feat: m1 local-first storage, document API, TXT/MD reader, and SelectionPopover`)
+- **Milestone**: M2 — Context-Aware Text/Image Explain Pipelines, Cache, ExplanationDrawer & Persistent Highlights
+- **Status**: GREEN (stopped after M2; ready for Milestone 3 `pdfjs-dist`; live image generation blocked only by active Gemini API key Free Tier quota `429 RESOURCE_EXHAUSTED`, full image pipeline verified via mock integration tests)
+- **Branch**: `feat/m2-explain-pipelines-and-drawer`
+- **Base SHA**: `ff89b242ba7655a737159fe84036129c65b3beae` (`feat/m1-storage-and-text-reader`)
+- **Verified M2 Code SHA**: `42c7d5e542e3c301c80d61989c2f0d7d5b85a191` (`feat: m2 context-aware text/image explain pipelines, cache, drawer, and persistent highlights`)
 
 ## Environment
-- **Node.js**: `v24.12.0` (`node:sqlite` built-in `DatabaseSync`, externalized cleanly in `dist/server.cjs`)
+- **Node.js**: `v24.12.0` (`node:sqlite` built-in `DatabaseSync`, externalized in `dist/server.cjs`)
 - **npm**: `11.6.2`
 - **OS**: Windows (PowerShell 5.1)
 
-## M1 Changes Completed
-- **M0 review fixes**:
-  - Bound `app.listen(PORT, HOST, ...)` with `HOST = process.env.HOST || '127.0.0.1'`.
-  - Lowered global `express.json` and `express.urlencoded` limits to `'1mb'`.
-  - Resolved `DATA_DIR` and `.env.local`/`.env` paths from `PROJECT_ROOT` rather than only `process.cwd()`.
-  - Updated Phase 2 wording in `PROJECT_BRIEF.md`.
-  - Added `whitespace-nowrap` to the `<mark>` around `"on demand"` in `LibraryView.tsx`.
-- **Dependencies added**: `multer`, `zod`, `react-markdown`, dev `@types/multer`. Did NOT install `pdfjs-dist` or `foliate-js` (deferred to M3/M4).
-- **Shared contract** (`shared/types.ts`): `DocumentFormat`, `ExplanationLevel`, `ImageStyle`, `ReadingTheme`, `ExplanationModality`, `TocEntry`, `TextLocator`, `ViewportRect`, `SelectionEvent`, `DocumentSummary`, `DocumentRecord`, `UploadDocumentResponse`, `HealthResponse`, `ExplanationState`, and sizing constants (`MIN_SELECTION_CHARS=2`, `MAX_SELECTION_CHARS=1500`, `MAX_UPLOAD_BYTES=25MB`, `CONTEXT_WINDOW_CHARS=3500`, `LOCATOR_CONTEXT_CHARS=32`).
-- **Storage & DB boundary**:
-  - `server/storage.ts`: `data/uploads/` and `data/assets/`, `ensureStorageReady()`, `isStorageReady()`, `writeFileAtomic()` (same-dir temp + `fsync` + `rename`), `readFileStream()`, `deleteFileIfExists()`, strict UUID + path-containment validation.
-  - `server/db.ts`: `node:sqlite` `DatabaseSync`, `PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;`, tables `documents`, `highlights`, `explanations`, `explanation_messages`, typed repository methods with SHA-256 uniqueness and FK cascade delete.
-  - Wired live `dbReady` and `storageReady` probes into `GET /api/health`.
-- **Security & Document API** (`server/security.ts`, `server/documents.ts`):
-  - Extension + null-byte binary + fatal UTF-8 + 25 MB validation (`.pdf` → 400 M3 message, `.epub` → 400 M4 message).
-  - SHA-256 deduplication (`deduplicated: true` without duplicating disk files).
-  - Markdown H1 title derivation, sanitized filename stem (handles dot-only `.txt` edge case), fenced-code-block-aware TOC extraction.
-  - Endpoints: `POST /api/documents/upload`, `GET /api/documents`, `GET /api/documents/:id`, `GET /api/documents/:id/file` (`Content-Type` + `X-Content-Type-Options: nosniff`), `PATCH /api/documents/:id/progress` (Zod), `DELETE /api/documents/:id` (DB cascade + safe file delete).
-- **Frontend vertical slice**:
-  - `src/lib/selection.ts`: pure `buildSelectionEvent`, `computeUnionRect`, `computePopoverPosition`, and DOM `extractSelectionEvent` using `preRange.cloneContents().textContent` (fixed 2-char block-boundary offset mismatch caught in screenshot inspection).
-  - `src/components/LibraryView.tsx`: drag-and-drop / file picker (`.txt`, `.md`), dedupe/error notices, document list with inline delete confirm, non-blocking AI setup banner if `aiConfigured === false`, live status cards.
-  - `src/components/TextReader.tsx`: `68ch` measure, `1.65` line height, left-aligned prose, safe `react-markdown` (no raw HTML), Light/Sepia/Dark theme + font size persisted in `localStorage`, Markdown heading TOC sidebar with progress updates, completed-selection hook.
-  - `src/components/SelectionPopover.tsx`: viewport-clamped floating toolbar (flips below near top edge), **Explain** / **Visualize** / **Both**, `E`/`V`/`Escape` shortcuts, `"AI pipeline arrives in M2"` stub with collapsible captured locator & context preview, zero AI API calls fired.
+## M2 Changes Completed
+- **M1 review fixes**:
+  - Replaced mutable `headingCounter` in `src/components/TextReader.tsx` with pure deterministic `buildHeadingLineToSectionMap` (`src/lib/heading-ids.ts`) mapped via `react-markdown`'s AST `node.position.start.line` (immune to StrictMode double-renders, theme toggles, font resizes, and drawer resizes).
+  - Added `listAssetKeysForDocument(documentId)` in `server/db.ts` and unlinked every `asset_key` alongside `deleted.storageKey` in `DELETE /api/documents/:id` (`server/documents.ts`).
+- **Dependencies**: Added `express-rate-limit` (using named `{ rateLimit }` import to avoid deprecation warning). Did NOT install `pdfjs-dist` or `foliate-js` (deferred to M3/M4).
+- **Shared types & DB** (`shared/types.ts`, `server/db.ts`):
+  - Added `HighlightRecord`, `ExplanationRecord` (exposing `assetUrl` only, never raw `assetKey`), `ExplanationMessage`, `HighlightWithExplanations`, `ExplainTextRequest`, `ExplainImageRequest`, `FollowUpRequest`, atomic `ExplanationModality = 'text' | 'image'`, and `ExplanationAction = 'explain' | 'visualize' | 'both'`.
+  - Added index `idx_highlights_doc_section(document_id, section)`.
+  - Added `findHighlightByLocator`, `getHighlightById`, `listHighlightsForDocument`, `getExplanationById`, `getExplanationByCacheKey`, `replaceExplanationByCacheKey`, `listMessagesForHighlight`, `listAssetKeysForDocument`, and `deleteHighlight`.
+- **Shared AI helper** (`server/ai.ts`): Extracted `assertAllowedModel`, `IMAGE_MODEL`, `TEXT_MODEL`, `stripHttpOptions`, `getApiKey`, `getAI`, and `AIClient` interface for clean DI testing.
+- **Explain pipelines & legacy removal** (`server/explain.ts`, `server.ts`):
+  - Pure `buildExplanationCacheKey` (whitespace-normalized SHA-256) with `TEXT_PROMPT_VERSION = 'v1'` and `IMAGE_PROMPT_VERSION = 'v1'`, plus `capSurroundingContext`.
+  - Rate-limited endpoints (`60/min` text, `20/min` image, env-configurable via `EXPLAIN_TEXT_RATE_LIMIT` / `EXPLAIN_IMAGE_RATE_LIMIT`):
+    - `POST /api/explain/text`: SSE (`meta`, `chunk`, `done`, `error`), cache-first (`cached: true`), strict grounding prompt (3 Markdown sections), `res.on('close')` abort safety (does not cache partial output).
+    - `POST /api/explain/text/followup`: Zod-validated, bounded last-12 message history, persists user message before stream and assistant message only on completion.
+    - `POST /api/explain/image`: cache-first + disk check, 2-step Visual Planner (`responseMimeType: 'application/json'`, Zod validation, 1 retry on bad JSON) → Image Generator (`1:1`, `1K`, safe MIME check, atomic `data/assets/` write), `regenerate: true` atomic replace + old asset unlink, clean `429` error formatting.
+    - `GET /api/assets/:id`: UUID-only lookup, `Content-Type`, `X-Content-Type-Options: nosniff`, immutable cache header.
+    - `GET /api/documents/:id/highlights` and `DELETE /api/highlights/:id` (cascade + asset unlink).
+  - Removed legacy `/api/generate-image` and `/api/generate-content` routes from `server.ts` (0 matches remaining).
+- **Frontend**:
+  - `src/components/SelectionPopover.tsx`: compact action bar only (Explain `E`, Visualize `V`, Both, `Esc`).
+  - `src/components/ExplanationDrawer.tsx`: docked right panel (`380px` default, draggable `320px..560px`, persisted in `localStorage`) on desktop, bottom sheet on mobile (`< sm`), Cached badge, level/style switchers, Stop/Retry, follow-up Q&A thread, image Zoom lightbox, Download, Regenerate, inline delete confirm, non-blocking `aiConfigured === false` notice.
+  - `src/lib/highlight-overlay.ts` + `src/lib/sse.ts`: non-mutating overlay band matcher (exact + `prefix`/`suffix` disambiguation + whitespace-normalized fallback) rendered behind prose so drag-selection works effortlessly while clicking any saved highlight opens cached explanations instantly (0 API calls); recomputes on `ResizeObserver`, font size, TOC toggle, and drawer resize.
+  - `src/components/TextReader.tsx`: wires `AbortController` cancellation on highlight switch, variant change, drawer close, and document change; `Both` fires text + image in parallel.
 
-## Verification Matrix (at `6599871`)
+## Verification Matrix (at `42c7d5e`)
 | Check | Command / Action | Result | Details |
 | --- | --- | --- | --- |
 | TypeScript lint | `npm run lint` | PASS | Exit 0, 0 errors (`strict`, `noUnusedLocals`, `noUnusedParameters`) |
-| Production build | `npm run build` | PASS | `dist/index.html` (0.40 kB), `dist/assets/index-vhLmGsCn.css` (26.08 kB), `dist/assets/index-DjXxHNXs.js` (352.71 kB), `dist/server.cjs` (32.3 kB, `require("node:sqlite")` external) |
-| Unit tests | `npm test` | PASS | 4 test files, 15/15 passed (`src/smoke.test.ts`, `src/lib/selection.test.ts`, `server/security.test.ts`, `server/db-storage.test.ts`) |
-| Health check | `GET http://127.0.0.1:3000/api/health` | PASS | HTTP 200, `aiConfigured: true`, `storageReady: true`, `dbReady: true`, `nodeVersion: "v24.12.0"` |
-| Upload + dedupe | `POST /api/documents/upload` x2 | PASS | 1st: HTTP 201 `deduplicated: false`; 2nd: HTTP 200 `deduplicated: true` (same UUID, 1 file on disk) |
-| Validation rejections | Binary `.txt`, `.pdf`, invalid UUID | PASS | All HTTP 400 JSON with explicit messages |
-| Progress + restart persistence | `PATCH /progress` → stop → restart → `GET /:id` | PASS | `progressSection: 1` persisted across server restart |
-| Safe file stream | `GET /api/documents/:id/file` | PASS | HTTP 200, `text/markdown; charset=utf-8`, `X-Content-Type-Options: nosniff` |
-| Delete cleanup | `DELETE /api/documents/:id` → `GET /:id` | PASS | HTTP 200 deleted, subsequent GET 404, disk file removed (`false`) |
-| Browser E2E + visual check | Upload `sample-guide.md`, open, switch Light/Sepia/Dark, drag-select, Explain + expand locator | PASS | Exact selection match (`"dictionary gloss rarely helps on its own."`), prefix/suffix clean, 0 console errors, 0 AI API calls |
-| Cleanup & teardown | Delete test upload, stop `npm start` + listener PID 25592 | PASS | `data/uploads/` count `0`, port 3000 listener count `0` |
+| Production build | `npm run build` | PASS | `dist/index.html` (0.40 kB), `dist/assets/index-DGjLuUta.css` (32.87 kB), `dist/assets/index-Zy-oPg91.js` (376.39 kB), `dist/server.cjs` (60.4 kB) |
+| Legacy route removal | `Select-String '/api/generate-'` + live `POST` | PASS | 0 source/bundle matches; live `POST /api/generate-image` & `/api/generate-content` → HTTP `404` JSON |
+| Unit & integration tests | `npm test` | PASS | 7 test files, 25/25 passed (`server/explain.test.ts` covers SSE, cache hit, client abort non-cache, planner JSON retry, `regenerate` old-asset unlink, `GET /api/assets/:id` `nosniff`, highlight delete + doc delete asset cleanup) |
+| Live Gemini text explain (run 1) | `POST /api/explain/text` | PASS | HTTP `200`, `ms=1974`, `chunks=9`, `cached=false`, `chars=933` |
+| Live Gemini text explain (run 2) | `POST /api/explain/text` (identical) | PASS | HTTP `200`, `ms=2`, `cached=true`, same `highlightId` |
+| Live Gemini follow-up | `POST /api/explain/text/followup` | PASS | HTTP `200`, `ms=789`, `chunks=4`, `answerChars=269` (plus browser follow-up strictly refused to hallucinate unstated details) |
+| Live Gemini image explain | `POST /api/explain/image` | BLOCKED BY QUOTA | Step 1 visual planner (`gemini-3.5-flash-lite`) succeeded; Step 2 (`gemini-3.1-flash-lite-image`) returned HTTP `429 RESOURCE_EXHAUSTED` (Free Tier `limit: 0` on active key). Friendly 429 Error + Retry UI verified in browser; full disk-asset/cache/regenerate/delete path verified in `server/explain.test.ts` with injected mock AI client |
+| Browser E2E (desktop + mobile) | Persistent highlight click, TOC jump after Dark/Light toggle, live follow-up, clean 429 error card, reload persistence, mobile `390x844` bottom sheet | PASS | Zero console errors; only expected HTTP 429 on `/api/explain/image`; zero extra `/api/explain/text` call on cached highlight reopen |
+| Cleanup & teardown | Delete test document, stop server, check port 3000 | PASS | `data/uploads/` = `0`, `data/assets/` = `0`, port 3000 listeners = `0` |
 
 - **Screenshot evidence**:
-  - Initial M1 reader/popover pass (caught 2-char offset bug): `C:/Users/ASUS/.gemini/antigravity/brain/125bb7b6-ddc7-411c-bcf7-e697a2854278/browser_evidence/d5eaa0d1-9feb-4651-b0e7-ba5132eb5449/final_step_14.png`
-  - Post-fix verified locator preview: `C:/Users/ASUS/.gemini/antigravity/brain/125bb7b6-ddc7-411c-bcf7-e697a2854278/browser_evidence/d5eaa0d1-9feb-4651-b0e7-ba5132eb5449/final_step_22.png`
+  - Host-verified mobile bottom sheet (with cached real Gemini 3-section explanation): `C:/Users/ASUS/.gemini/antigravity/brain/125bb7b6-ddc7-411c-bcf7-e697a2854278/browser_evidence/e7d2aea3-3362-4623-855a-549348ab344d/final_step_22.png`
 
 ## Open Notes / Non-Blockers
-- `esbuild` logs 1 benign CJS warning for the unused ESM `import.meta` branch in `getRuntimeDir()`.
-- Node v24.12.0 prints `ExperimentalWarning: SQLite is an experimental feature and might change at any time` on stderr when importing `node:sqlite`.
-- Stopping `npm start` on Windows can leave the child `node dist/server.cjs` process alive if only the wrapper `npm` process is killed (stopped PID 25592 explicitly; verified 0 listeners on port 3000).
-- Baseline `npm audit` vulnerabilities (12 total) remain unchanged and out of M1 scope.
+- Active `.env.local` Gemini API key is on Free Tier where `gemini-3.1-flash-lite-image` has `limit: 0` (`429 RESOURCE_EXHAUSTED`). Enabling billing or configuring a billed key will light up live image rendering immediately without code changes.
+- `esbuild` emits 1 benign CJS warning for the unused ESM `import.meta` branch in `getRuntimeDir()`.
+- Node `v24.12.0` prints `ExperimentalWarning: SQLite is an experimental feature` on stderr when importing `node:sqlite`.
 
-## Ready for Milestone 2
+## Ready for Milestone 3
 - **Status**: READY
-- **Next slice**: Wire AI explanation/visualization pipeline behind `SelectionPopover` using `highlights`, `explanations`, and `explanation_messages` tables already created in `server/db.ts`, with cache keys, streaming/retry UX, and generated asset storage in `data/assets/`.
+- **Next slice**: PDF reading via `pdfjs-dist` using the existing `documents` / `storage` / `highlights` / `ExplanationDrawer` contracts.
