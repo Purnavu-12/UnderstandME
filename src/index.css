@@ -1,64 +1,216 @@
 @import "tailwindcss";
 
 @theme {
-  --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --color-paper: #faf9f6;
-  --color-surface: #ffffff;
-  --color-ink: #1f1f1b;
-  --color-muted: #5c5b52;
-  --color-border: #e4e1d8;
-  --color-accent: #fae125;
+  --font-serif: "Newsreader Variable", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Semantic color aliases mapped to active theme custom properties */
+  --color-paper: var(--surface-canvas);
+  --color-canvas: var(--surface-canvas);
+  --color-surface: var(--surface-card);
+  --color-subtle: var(--surface-subtle);
+  --color-ink: var(--text-ink);
+  --color-muted: var(--text-muted);
+  --color-border: var(--line-border);
+  --color-accent: var(--brand-accent);
+  --color-signal: var(--brand-signal);
+}
+
+:root,
+[data-theme="light"],
+.reader-shell[data-reader-theme="light"] {
+  color-scheme: light;
+  --surface-canvas: #f7f3ea;
+  --surface-card: #ffffff;
+  --surface-subtle: #efeae0;
+  --surface-header: rgba(247, 243, 234, 0.86);
+  --text-ink: #1c1b18;
+  --text-muted: #625e55;
+  --line-border: #ddd6c7;
+  --brand-accent: #fae125;
+  --brand-accent-ink: #1c1b18;
+  --brand-signal: #d94b2b;
+  --surface-code: rgba(28, 27, 24, 0.06);
+  --focus-ring: #1c1b18;
+  --grain-opacity: 0.025;
+  --shadow-card: 0 1px 2px rgba(28, 27, 24, 0.04), 0 8px 24px -12px rgba(28, 27, 24, 0.08);
+  --shadow-card-hover: 0 2px 6px rgba(28, 27, 24, 0.06), 0 16px 32px -14px rgba(28, 27, 24, 0.14);
+
+  /* Reader aliases */
+  --reader-bg: var(--surface-canvas);
+  --reader-surface: var(--surface-card);
+  --reader-subtle: var(--surface-subtle);
+  --reader-header-bg: var(--surface-header);
+  --reader-ink: var(--text-ink);
+  --reader-muted: var(--text-muted);
+  --reader-border: var(--line-border);
+  --reader-code-bg: var(--surface-code);
+  --reader-signal: var(--brand-signal);
+}
+
+[data-theme="sepia"],
+.reader-shell[data-reader-theme="sepia"] {
+  color-scheme: light;
+  --surface-canvas: #f3ebda;
+  --surface-card: #faf4e6;
+  --surface-subtle: #eae0c9;
+  --surface-header: rgba(243, 235, 218, 0.88);
+  --text-ink: #382c1d;
+  --text-muted: #6e5e48;
+  --line-border: #d8cbb0;
+  --brand-accent: #f5d62f;
+  --brand-accent-ink: #2b2115;
+  --brand-signal: #c44528;
+  --surface-code: rgba(56, 44, 29, 0.08);
+  --focus-ring: #382c1d;
+  --grain-opacity: 0.028;
+  --shadow-card: 0 1px 2px rgba(56, 44, 29, 0.05), 0 8px 24px -12px rgba(56, 44, 29, 0.1);
+  --shadow-card-hover: 0 2px 6px rgba(56, 44, 29, 0.08), 0 16px 32px -14px rgba(56, 44, 29, 0.16);
+
+  --reader-bg: var(--surface-canvas);
+  --reader-surface: var(--surface-card);
+  --reader-subtle: var(--surface-subtle);
+  --reader-header-bg: var(--surface-header);
+  --reader-ink: var(--text-ink);
+  --reader-muted: var(--text-muted);
+  --reader-border: var(--line-border);
+  --reader-code-bg: var(--surface-code);
+  --reader-signal: var(--brand-signal);
+}
+
+[data-theme="dark"],
+.reader-shell[data-reader-theme="dark"] {
+  color-scheme: dark;
+  --surface-canvas: #141412;
+  --surface-card: #1c1c19;
+  --surface-subtle: #252521;
+  --surface-header: rgba(20, 20, 18, 0.88);
+  --text-ink: #eae5d8;
+  --text-muted: #969184;
+  --line-border: #302f2a;
+  --brand-accent: #f5d93b;
+  --brand-accent-ink: #141412;
+  --brand-signal: #e05a3c;
+  --surface-code: rgba(255, 255, 255, 0.08);
+  --focus-ring: #f5d93b;
+  --grain-opacity: 0;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 28px -12px rgba(0, 0, 0, 0.55);
+  --shadow-card-hover: 0 2px 8px rgba(0, 0, 0, 0.45), 0 18px 36px -14px rgba(0, 0, 0, 0.65);
+
+  --reader-bg: var(--surface-canvas);
+  --reader-surface: var(--surface-card);
+  --reader-subtle: var(--surface-subtle);
+  --reader-header-bg: var(--surface-header);
+  --reader-ink: var(--text-ink);
+  --reader-muted: var(--text-muted);
+  --reader-border: var(--line-border);
+  --reader-code-bg: var(--surface-code);
+  --reader-signal: var(--brand-signal);
 }
 
 @layer base {
   html,
   body {
-    background-color: var(--color-paper);
-    color: var(--color-ink);
+    background-color: var(--surface-canvas);
+    color: var(--text-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Pure CSS rag-paper grain overlay on light/sepia canvas only */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 100;
+    opacity: var(--grain-opacity);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+    background-repeat: repeat;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    transition-property: color, background-color, border-color, opacity, box-shadow, transform;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
 }
 
 ::selection {
-  background-color: var(--color-accent);
-  color: var(--color-ink);
+  background-color: var(--brand-accent);
+  color: var(--brand-accent-ink);
 }
 
 ::-moz-selection {
-  background-color: var(--color-accent);
-  color: var(--color-ink);
+  background-color: var(--brand-accent);
+  color: var(--brand-accent-ink);
 }
 
-/* Reader theme tokens */
-.reader-shell[data-reader-theme="light"] {
-  --reader-bg: #faf9f6;
-  --reader-header-bg: rgba(255, 255, 255, 0.9);
-  --reader-ink: #1f1f1b;
-  --reader-muted: #5c5b52;
-  --reader-border: #e4e1d8;
-  --reader-code-bg: rgba(31, 31, 27, 0.06);
+/* Reusable tactile elevation & editorial utility classes */
+.editorial-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--line-border);
+  box-shadow: var(--shadow-card);
 }
 
-.reader-shell[data-reader-theme="sepia"] {
-  --reader-bg: #f4ecd8;
-  --reader-header-bg: rgba(244, 236, 216, 0.92);
-  --reader-ink: #3b2f1e;
-  --reader-muted: #6f5e46;
-  --reader-border: #dcd0b4;
-  --reader-code-bg: rgba(59, 47, 30, 0.08);
+.editorial-card-interactive:hover {
+  box-shadow: var(--shadow-card-hover);
+  border-color: color-mix(in srgb, var(--line-border) 60%, var(--text-ink) 40%);
 }
 
-.reader-shell[data-reader-theme="dark"] {
-  --reader-bg: #161614;
-  --reader-header-bg: rgba(22, 22, 20, 0.92);
-  --reader-ink: #eceae2;
-  --reader-muted: #a19e92;
-  --reader-border: #2e2d29;
-  --reader-code-bg: rgba(255, 255, 255, 0.09);
+/* Top reading progress hairline */
+.reading-progress-track {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 60;
+  pointer-events: none;
+  background: transparent;
 }
 
+.reading-progress-fill {
+  height: 100%;
+  background-color: var(--brand-accent);
+  transform-origin: left center;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-muted) 28%, transparent);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text-muted) 50%, transparent);
+}
+
+/* Reader shell & chrome */
 .reader-shell {
   background-color: var(--reader-bg);
   color: var(--reader-ink);
@@ -66,11 +218,25 @@
 
 .reader-header {
   background-color: var(--reader-header-bg);
-  border-color: var(--reader-border);
+  border-color: color-mix(in srgb, var(--reader-border) 80%, transparent);
 }
 
 .reader-muted {
   color: var(--reader-muted);
+}
+
+.reader-icon-btn {
+  color: var(--reader-muted);
+}
+
+.reader-icon-btn:hover {
+  background-color: var(--reader-code-bg);
+  color: var(--reader-ink);
+}
+
+.reader-icon-btn[aria-pressed="true"] {
+  background-color: var(--reader-subtle);
+  color: var(--reader-ink);
 }
 
 .reader-btn,
@@ -92,34 +258,34 @@
 .reader-prose h6 {
   font-family: var(--font-serif);
   font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.015em;
-  margin-top: 1.9em;
-  margin-bottom: 0.6em;
+  line-height: 1.24;
+  letter-spacing: -0.02em;
+  margin-top: 2em;
+  margin-bottom: 0.65em;
 }
 
 .reader-prose h1 {
-  font-size: 2em;
+  font-size: 2.15em;
   margin-top: 0;
 }
 
 .reader-prose h2 {
-  font-size: 1.5em;
+  font-size: 1.52em;
   border-bottom: 1px solid var(--reader-border);
-  padding-bottom: 0.25em;
+  padding-bottom: 0.28em;
 }
 
 .reader-prose h3 {
-  font-size: 1.22em;
+  font-size: 1.24em;
 }
 
 .reader-prose p {
-  margin-bottom: 1.15em;
+  margin-bottom: 1.2em;
 }
 
 .reader-prose ul,
 .reader-prose ol {
-  margin-bottom: 1.15em;
+  margin-bottom: 1.2em;
   padding-left: 1.5em;
 }
 
@@ -132,33 +298,33 @@
 }
 
 .reader-prose li {
-  margin-bottom: 0.35em;
+  margin-bottom: 0.4em;
 }
 
 .reader-prose blockquote {
-  border-left: 3px solid var(--color-accent);
-  padding-left: 1em;
-  margin: 1.4em 0;
+  border-left: 3px solid var(--brand-accent);
+  padding-left: 1.1em;
+  margin: 1.5em 0;
   color: var(--reader-muted);
   font-style: italic;
 }
 
 .reader-prose code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.85em;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
   background-color: var(--reader-code-bg);
-  padding: 0.15em 0.35em;
-  border-radius: 0.25em;
+  padding: 0.14em 0.36em;
+  border-radius: 0.28em;
 }
 
 .reader-prose pre {
   background-color: var(--reader-code-bg);
   border: 1px solid var(--reader-border);
-  border-radius: 0.5em;
-  padding: 1em;
+  border-radius: 0.625rem;
+  padding: 1.1em;
   overflow-x: auto;
-  margin: 1.4em 0;
-  line-height: 1.5;
+  margin: 1.5em 0;
+  line-height: 1.55;
 }
 
 .reader-prose pre code {
@@ -168,19 +334,20 @@
 
 .reader-prose a {
   text-decoration: underline;
-  text-decoration-color: var(--color-accent);
+  text-decoration-color: var(--brand-accent);
+  text-decoration-thickness: 2px;
   text-underline-offset: 0.18em;
 }
 
 .reader-prose hr {
   border: 0;
   border-top: 1px solid var(--reader-border);
-  margin: 2em 0;
+  margin: 2.2em 0;
 }
 
 /* Explanation drawer theme tokens & prose */
 .reader-drawer {
-  background-color: var(--reader-bg);
+  background-color: var(--reader-surface);
   border-color: var(--reader-border);
   color: var(--reader-ink);
 }
@@ -188,11 +355,14 @@
 .drawer-prose h1,
 .drawer-prose h2,
 .drawer-prose h3 {
+  font-family: var(--font-serif);
   font-weight: 600;
-  margin-top: 1em;
-  margin-bottom: 0.35em;
-  font-size: 0.92em;
-  line-height: 1.35;
+  margin-top: 1.15em;
+  margin-bottom: 0.4em;
+  font-size: 1.02em;
+  letter-spacing: -0.01em;
+  line-height: 1.32;
+  color: var(--reader-ink);
 }
 
 .drawer-prose h1:first-child,
@@ -202,7 +372,8 @@
 }
 
 .drawer-prose p {
-  margin-bottom: 0.7em;
+  margin-bottom: 0.8em;
+  line-height: 1.65;
 }
 
 .drawer-prose p:last-child {
@@ -212,7 +383,7 @@
 .drawer-prose ul,
 .drawer-prose ol {
   padding-left: 1.25em;
-  margin-bottom: 0.7em;
+  margin-bottom: 0.8em;
 }
 
 .drawer-prose ul {
@@ -223,12 +394,22 @@
   list-style-type: decimal;
 }
 
+.drawer-prose li {
+  margin-bottom: 0.3em;
+  line-height: 1.6;
+}
+
 .drawer-prose code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.85em;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
   background-color: var(--reader-code-bg);
-  padding: 0.1em 0.3em;
-  border-radius: 0.2em;
+  padding: 0.12em 0.32em;
+  border-radius: 0.25em;
+}
+
+.drawer-prose strong {
+  font-weight: 600;
+  color: var(--reader-ink);
 }
 
 /* PDF.js canvas theme filters (subtle so textLayer selection stays legible) */

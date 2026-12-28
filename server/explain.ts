@@ -837,6 +837,16 @@ export function createExplainRouters(options: ExplainRouterOptions) {
   });
 
   const highlightsRouter = express.Router();
+  highlightsRouter.get('/recent', (req, res) => {
+    const rawLimit = req.query.limit;
+    const parsedLimit =
+      typeof rawLimit === 'string' && rawLimit.trim() !== '' ? Number(rawLimit) : 6;
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(20, Math.max(1, Math.trunc(parsedLimit)))
+      : 6;
+    res.json({ highlights: db.listRecentHighlights(limit) });
+  });
+
   highlightsRouter.delete('/:id', (req, res) => {
     const { id } = req.params;
     if (!isValidUuid(id)) {

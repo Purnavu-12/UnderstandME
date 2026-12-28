@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Image, Layers, Sparkles, X } from 'lucide-react';
 import type { ExplanationAction, SelectionEvent } from '../../shared/types.ts';
 import { computePopoverPosition } from '../lib/selection.ts';
@@ -25,7 +26,7 @@ export function SelectionPopover({ selection, onAction, onDismiss }: SelectionPo
       const box = containerRef.current.getBoundingClientRect();
       const next = computePopoverPosition(
         selection.viewportRect,
-        { width: box.width || 290, height: box.height || 44 },
+        { width: box.width || 292, height: box.height || 44 },
         { width: window.innerWidth, height: window.innerHeight },
       );
       setCoords(next);
@@ -70,47 +71,53 @@ export function SelectionPopover({ selection, onAction, onDismiss }: SelectionPo
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selection, onAction, onDismiss]);
 
-  if (!selection) return null;
-
   return (
-    <div
-      ref={containerRef}
-      role="dialog"
-      aria-label="Selection actions"
-      data-placement={coords.placement}
-      onMouseDown={(e) => e.stopPropagation()}
-      style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
-      className="pointer-events-auto fixed z-50 rounded-xl border border-stone-700 bg-stone-950 text-stone-50 shadow-2xl"
-    >
-      <div className="flex items-center gap-1 p-1.5">
-        <PopoverButton
-          icon={<Sparkles className="h-3.5 w-3.5" />}
-          label="Explain"
-          shortcut="E"
-          onClick={() => onAction('explain')}
-        />
-        <PopoverButton
-          icon={<Image className="h-3.5 w-3.5" />}
-          label="Visualize"
-          shortcut="V"
-          onClick={() => onAction('visualize')}
-        />
-        <PopoverButton
-          icon={<Layers className="h-3.5 w-3.5" />}
-          label="Both"
-          onClick={() => onAction('both')}
-        />
-        <div className="mx-0.5 h-5 w-px bg-stone-700" aria-hidden="true" />
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label="Dismiss selection popover"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-800 hover:text-stone-100"
+    <AnimatePresence>
+      {selection && (
+        <motion.div
+          ref={containerRef}
+          role="dialog"
+          aria-label="Selection actions"
+          data-placement={coords.placement}
+          initial={{ opacity: 0, scale: 0.94, y: coords.placement === 'above' ? 4 : -4 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.94, y: coords.placement === 'above' ? 3 : -3 }}
+          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+          className="pointer-events-auto fixed z-50 rounded-xl border border-[#302F2A] bg-[#1C1B18] text-[#EAE5D8] shadow-[0_12px_32px_-8px_rgba(0,0,0,0.45)]"
         >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </div>
+          <div className="flex items-center gap-0.5 p-1">
+            <PopoverButton
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+              label="Explain"
+              shortcut="E"
+              onClick={() => onAction('explain')}
+            />
+            <PopoverButton
+              icon={<Image className="h-3.5 w-3.5" />}
+              label="Visualize"
+              shortcut="V"
+              onClick={() => onAction('visualize')}
+            />
+            <PopoverButton
+              icon={<Layers className="h-3.5 w-3.5" />}
+              label="Both"
+              onClick={() => onAction('both')}
+            />
+            <div className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label="Dismiss selection popover"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#969184] hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -126,12 +133,14 @@ function PopoverButton({ icon, label, shortcut, onClick }: PopoverButtonProps) {
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-stone-100 transition-colors hover:bg-[var(--color-accent)] hover:text-stone-950"
+      className="group inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#EAE5D8] hover:bg-[#FAE125] hover:text-[#1C1B18]"
     >
       {icon}
       <span>{label}</span>
       {shortcut && (
-        <kbd className="rounded bg-stone-800 px-1 py-0.5 font-mono text-[10px] text-stone-400">{shortcut}</kbd>
+        <kbd className="rounded bg-white/10 px-1 py-0.5 font-mono text-[9.5px] text-[#969184] group-hover:bg-black/15 group-hover:text-[#1C1B18]">
+          {shortcut}
+        </kbd>
       )}
     </button>
   );

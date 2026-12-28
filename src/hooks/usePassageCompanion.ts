@@ -46,12 +46,16 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 
 export interface UsePassageCompanionOptions {
   documentId: string;
+  initialHighlightId?: string | null;
+  onConsumeInitialHighlight?: () => void;
   enrichContext?: (selection: SelectionEvent) => Promise<string>;
   onNavigateToHighlightSection?: (section: number) => void;
 }
 
 export function usePassageCompanion({
   documentId,
+  initialHighlightId,
+  onConsumeInitialHighlight,
   enrichContext,
   onNavigateToHighlightSection,
 }: UsePassageCompanionOptions) {
@@ -81,6 +85,7 @@ export function usePassageCompanion({
   const textAbortRef = useRef<AbortController | null>(null);
   const imageAbortRef = useRef<AbortController | null>(null);
   const followupAbortRef = useRef<AbortController | null>(null);
+  const consumedHighlightRef = useRef<string | null>(null);
 
   const abortAll = useCallback(() => {
     textAbortRef.current?.abort();
@@ -112,6 +117,7 @@ export function usePassageCompanion({
 
   useEffect(() => {
     abortAll();
+    consumedHighlightRef.current = null;
     setPopoverSelection(null);
     setDrawerOpen(false);
     setActiveContext(null);
@@ -317,6 +323,21 @@ export function usePassageCompanion({
     },
     [abortAll, onNavigateToHighlightSection],
   );
+
+  // Deep-link support: auto-open a requested highlight once highlights load (zero extra AI calls).
+  useEffect(() => {
+    if (!initialHighlightId) {
+      consumedHighlightRef.current = null;
+      return;
+    }
+    if (consumedHighlightRef.current === initialHighlightId) return;
+    const match = highlights.find((h) => h.id === initialHighlightId);
+    if (match) {
+      consumedHighlightRef.current = initialHighlightId;
+      openSavedHighlight(match);
+      onConsumeInitialHighlight?.();
+    }
+  }, [initialHighlightId, highlights, openSavedHighlight, onConsumeInitialHighlight]);
 
   const triggerActionFromPopover = useCallback(
     (action: ExplanationAction, clearSelection?: () => void) => {

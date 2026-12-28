@@ -21,31 +21,23 @@ import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
 import { computeHighlightOverlays } from '../lib/highlight-overlay.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
 import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
 interface EpubReaderProps {
   document: DocumentRecord;
+  theme: ReadingTheme;
+  onThemeChange: (theme: ReadingTheme) => void;
+  initialHighlightId?: string | null;
+  onConsumeInitialHighlight?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (sectionIndex: number) => void;
 }
 
-const THEME_STORAGE_KEY = 'understandme.theme';
 const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
 const MIN_FONT_SIZE = 15;
 const MAX_FONT_SIZE = 24;
-
-function loadTheme(): ReadingTheme {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'sepia' || saved === 'dark') {
-      return saved;
-    }
-  } catch {
-    // ignore
-  }
-  return 'light';
-}
 
 function loadFontSize(): number {
   try {
@@ -62,38 +54,46 @@ function loadFontSize(): number {
 function buildChapterStyles(theme: ReadingTheme, fontSize: number): string {
   const palette =
     theme === 'dark'
-      ? { bg: '#161614', ink: '#eceae2', muted: '#a19e92', border: '#2e2d29' }
+      ? { bg: '#141412', ink: '#EAE5D8', muted: '#969184', accent: '#F5D93B' }
       : theme === 'sepia'
-        ? { bg: '#f4ecd8', ink: '#3b2f1e', muted: '#6f5e46', border: '#dcd0b4' }
-        : { bg: '#faf9f6', ink: '#1f1f1b', muted: '#5c5b52', border: '#e4e1d8' };
+        ? { bg: '#F3EBDA', ink: '#382C1D', muted: '#6E5E48', accent: '#F5D62F' }
+        : { bg: '#F7F3EA', ink: '#1C1B18', muted: '#625E55', accent: '#FAE125' };
 
   return `
+    html {
+      min-height: 100% !important;
+      background-color: ${palette.bg} !important;
+      color-scheme: ${theme === 'dark' ? 'dark' : 'light'} !important;
+    }
     html, body {
       background-color: ${palette.bg} !important;
       color: ${palette.ink} !important;
-      font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif !important;
+      font-family: "Newsreader Variable", "Iowan Old Style", "Palatino Linotype", Georgia, serif !important;
       font-size: ${fontSize}px !important;
-      line-height: 1.65 !important;
+      line-height: 1.68 !important;
       text-align: left !important;
+      -webkit-font-smoothing: antialiased !important;
     }
     body {
       max-width: 68ch !important;
       margin: 0 auto !important;
-      padding: 2rem 1.5rem 4rem !important;
+      padding: 2.25rem 1.5rem 4rem !important;
       box-sizing: border-box !important;
     }
     h1, h2, h3, h4, h5, h6 {
-      line-height: 1.25 !important;
+      line-height: 1.24 !important;
+      letter-spacing: -0.015em !important;
       color: ${palette.ink} !important;
     }
-    p { margin-bottom: 1em !important; }
+    p { margin-bottom: 1.1em !important; }
     blockquote {
-      border-left: 3px solid #fae125 !important;
+      border-left: 3px solid ${palette.accent} !important;
       padding-left: 1em !important;
       color: ${palette.muted} !important;
+      font-style: italic !important;
     }
-    a { color: inherit !important; text-decoration-color: #fae125 !important; }
-    ::selection { background: rgba(250, 225, 37, 0.55) !important; color: #1f1f1b !important; }
+    a { color: inherit !important; text-decoration-color: ${palette.accent} !important; }
+    ::selection { background: rgba(250, 225, 37, 0.55) !important; color: #1C1B18 !important; }
     [data-understandme-band="1"] {
       position: absolute;
       border-radius: 2px;
@@ -163,6 +163,10 @@ function renderChapterHighlights(
 
 export function EpubReader({
   document: doc,
+  theme,
+  onThemeChange,
+  initialHighlightId,
+  onConsumeInitialHighlight,
   aiConfigured,
   onBack,
   onProgressChange,
@@ -174,7 +178,6 @@ export function EpubReader({
   const activeDocRef = useRef<Document | null>(null);
   const sectionCount = doc.pageCount ?? Math.max(1, doc.toc.length);
 
-  const [theme, setTheme] = useState<ReadingTheme>(loadTheme);
   const [fontSize, setFontSize] = useState<number>(loadFontSize);
   const [showSidebar, setShowSidebar] = useState(doc.toc.length > 0);
   const [sidebarTab, setSidebarTab] = useState<'toc' | 'highlights'>(
@@ -199,6 +202,8 @@ export function EpubReader({
 
   const companion = usePassageCompanion({
     documentId: doc.id,
+    initialHighlightId,
+    onConsumeInitialHighlight,
     onNavigateToHighlightSection: (sec) => {
       if (sec !== sectionIndex) {
         goToSection(sec);
@@ -222,21 +227,13 @@ export function EpubReader({
 
   useEffect(() => {
     try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // ignore
-    }
-  }, [theme]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
     } catch {
       // ignore
     }
   }, [fontSize]);
 
-  // Apply styles & repaint overlays whenever theme, font size, highlights, or active highlight change
+  // Apply styles & repaint overlays whenever layout, theme, font size, or drawer state changes
   const syncStylesAndHighlights = useCallback(() => {
     const view = viewRef.current;
     if (view?.renderer?.setStyles) {
@@ -254,11 +251,24 @@ export function EpubReader({
     };
     repaint();
     const raf = window.requestAnimationFrame(repaint);
-    return () => window.cancelAnimationFrame(raf);
-  }, [theme, fontSize, companion.highlights, companion.drawerOpen, companion.activeContext?.highlightId]);
+    // Extra settled repaint after drawer entrance animation completes
+    const timer = window.setTimeout(repaint, 240);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [
+    theme,
+    fontSize,
+    showSidebar,
+    companion.highlights,
+    companion.drawerOpen,
+    companion.drawerWidth,
+    companion.activeContext?.highlightId,
+  ]);
 
   useEffect(() => {
-    syncStylesAndHighlights();
+    return syncStylesAndHighlights();
   }, [syncStylesAndHighlights]);
 
   // Mount foliate-js view inside StrictMode-safe lifecycle boundary
@@ -356,6 +366,7 @@ export function EpubReader({
           chapterDoc.addEventListener('click', handleChapterClick);
           chapterDoc.defaultView?.addEventListener('resize', scheduleRepaint);
 
+          // Fix M4 Bug 1: keep highlight bands locked on chapter reflow when drawer opens/resizes.
           if (typeof ResizeObserver !== 'undefined') {
             const chapterObserver = new ResizeObserver(() => {
               scheduleRepaint();
@@ -457,10 +468,15 @@ export function EpubReader({
     activeDocRef.current?.getSelection()?.removeAllRanges();
   };
 
+  const progressRatio = sectionCount > 0 ? (sectionIndex + 1) / sectionCount : 0;
+
   return (
     <div data-reader-theme={theme} className="reader-shell flex h-screen flex-col transition-colors duration-200">
-      <header className="reader-header sticky top-0 z-30 shrink-0 border-b backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+      <ReadingProgressHairline ratio={progressRatio} />
+
+      <header className="reader-header sticky top-0 z-30 shrink-0 border-b backdrop-blur-md">
+        <div className="mx-auto flex h-[52px] max-w-7xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5">
+          {/* Left: Back + Title */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
@@ -468,50 +484,54 @@ export function EpubReader({
                 companion.abortAll();
                 onBack();
               }}
-              className="reader-btn inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+              aria-label="Back to library"
+              className="reader-icon-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Library</span>
             </button>
+            <div className="hidden h-4 w-px bg-[var(--reader-border)] sm:block" aria-hidden="true" />
             <div className="min-w-0">
-              <p className="truncate font-serif text-sm font-semibold leading-tight sm:text-base">
+              <p className="truncate font-serif text-sm font-medium leading-tight sm:text-[15px]">
                 {doc.title}
               </p>
-              <p className="reader-muted text-[11px] uppercase tracking-wider">
+              <p className="reader-muted font-mono text-[9.5px] uppercase tracking-[0.14em]">
                 EPUB
                 {companion.highlights.length > 0 && (
                   <span className="hidden sm:inline">
-                    {` · ${companion.highlights.length} highlight${companion.highlights.length === 1 ? '' : 's'}`}
+                    {` · ${companion.highlights.length} ${companion.highlights.length === 1 ? 'note' : 'notes'}`}
                   </span>
                 )}
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* Right: Quiet grouped controls */}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {(doc.toc.length > 0 || companion.highlights.length > 0) && (
               <button
                 type="button"
                 onClick={() => setShowSidebar((prev) => !prev)}
                 aria-label="Toggle contents and highlights"
+                title="Contents & notes"
                 aria-pressed={showSidebar}
-                className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+                className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
               >
-                <List className="h-3.5 w-3.5" />
+                <List className="h-4 w-4" />
               </button>
             )}
 
-            <div className="reader-btn-group flex items-center rounded-lg border p-0.5 text-xs">
+            <div className="flex items-center rounded-lg bg-[var(--reader-subtle)]/70 p-0.5 text-xs">
               <button
                 type="button"
                 disabled={sectionIndex <= 0}
                 aria-label="Previous chapter"
                 onClick={() => goToSection(sectionIndex - 1)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10 disabled:opacity-35"
+                className="reader-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-md disabled:opacity-30"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
-              <span className="px-1.5 font-mono text-[11px]">
+              <span className="px-1.5 font-mono text-[10.5px] text-[var(--reader-muted)]">
                 {sectionIndex + 1} / {sectionCount}
               </span>
               <button
@@ -519,31 +539,35 @@ export function EpubReader({
                 disabled={sectionIndex >= sectionCount - 1}
                 aria-label="Next chapter"
                 onClick={() => goToSection(sectionIndex + 1)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10 disabled:opacity-35"
+                className="reader-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-md disabled:opacity-30"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
             <div
-              className="reader-btn-group hidden items-center rounded-lg border p-0.5 sm:flex"
+              className="hidden items-center rounded-lg bg-[var(--reader-subtle)]/70 p-0.5 sm:flex"
               role="group"
               aria-label="Font size"
             >
               <button
                 type="button"
                 aria-label="Decrease font size"
+                title="Smaller text"
                 onClick={() => setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1))}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10"
+                className="reader-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-md"
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
-              <span className="w-7 text-center font-mono text-[11px]">{fontSize}</span>
+              <span className="w-7 text-center font-mono text-[10.5px] text-[var(--reader-muted)]">
+                {fontSize}
+              </span>
               <button
                 type="button"
                 aria-label="Increase font size"
+                title="Larger text"
                 onClick={() => setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1))}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10"
+                className="reader-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-md"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -553,32 +577,34 @@ export function EpubReader({
               href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
               aria-label="Export Markdown notes"
               title="Export Markdown study pack"
-              className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+              className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-4 w-4" />
             </a>
 
+            <div className="mx-1 hidden h-4 w-px bg-[var(--reader-border)] sm:block" aria-hidden="true" />
+
             <div
-              className="reader-btn-group hidden items-center rounded-lg border p-0.5 sm:flex"
+              className="hidden items-center gap-0.5 rounded-lg bg-[var(--reader-subtle)]/70 p-0.5 sm:flex"
               role="group"
               aria-label="Reading theme"
             >
               <ThemeButton
                 active={theme === 'light'}
                 label="Light theme"
-                onClick={() => setTheme('light')}
+                onClick={() => onThemeChange('light')}
                 icon={<Sun className="h-3.5 w-3.5" />}
               />
               <ThemeButton
                 active={theme === 'sepia'}
                 label="Sepia theme"
-                onClick={() => setTheme('sepia')}
+                onClick={() => onThemeChange('sepia')}
                 icon={<BookOpen className="h-3.5 w-3.5" />}
               />
               <ThemeButton
                 active={theme === 'dark'}
                 label="Dark theme"
-                onClick={() => setTheme('dark')}
+                onClick={() => onThemeChange('dark')}
                 icon={<Moon className="h-3.5 w-3.5" />}
               />
             </div>
@@ -590,15 +616,17 @@ export function EpubReader({
         {showSidebar && (doc.toc.length > 0 || companion.highlights.length > 0) && (
           <aside
             aria-label="Contents and highlights"
-            className="hidden w-60 shrink-0 border-r border-[var(--reader-border)] lg:block"
+            className="hidden w-60 shrink-0 border-r border-[var(--reader-border)]/70 lg:block"
           >
-            <div className="flex h-full flex-col p-3">
-              <div className="reader-btn-group mb-3 grid grid-cols-2 rounded-lg border p-0.5 text-xs">
+            <div className="flex h-full flex-col p-3.5">
+              <div className="mb-3.5 grid grid-cols-2 gap-0.5 rounded-lg bg-[var(--reader-subtle)]/80 p-0.5 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setSidebarTab('toc')}
                   className={`rounded-md py-1 font-medium ${
-                    sidebarTab === 'toc' ? 'bg-[var(--color-accent)] text-stone-950' : 'reader-muted'
+                    sidebarTab === 'toc'
+                      ? 'bg-[var(--reader-surface)] text-[var(--reader-ink)] shadow-2xs'
+                      : 'reader-muted hover:text-[var(--reader-ink)]'
                   }`}
                 >
                   Contents
@@ -607,7 +635,9 @@ export function EpubReader({
                   type="button"
                   onClick={() => setSidebarTab('highlights')}
                   className={`rounded-md py-1 font-medium ${
-                    sidebarTab === 'highlights' ? 'bg-[var(--color-accent)] text-stone-950' : 'reader-muted'
+                    sidebarTab === 'highlights'
+                      ? 'bg-[var(--reader-surface)] text-[var(--reader-ink)] shadow-2xs'
+                      : 'reader-muted hover:text-[var(--reader-ink)]'
                   }`}
                 >
                   Notes ({companion.highlights.length})
@@ -616,22 +646,25 @@ export function EpubReader({
               <div className="flex-1 overflow-y-auto pr-1">
                 {sidebarTab === 'toc' ? (
                   doc.toc.length > 0 ? (
-                    <nav className="space-y-1">
-                      {doc.toc.map((entry, idx) => (
-                        <button
-                          key={`${entry.section}-${idx}`}
-                          type="button"
-                          onClick={() => goToSection(entry.section)}
-                          style={{ paddingLeft: `${Math.max(0, entry.level - 1) * 10 + 8}px` }}
-                          className={`block w-full rounded-md py-1.5 pr-2 text-left text-xs leading-snug ${
-                            sectionIndex === entry.section
-                              ? 'bg-[var(--color-accent)] font-semibold text-stone-950'
-                              : 'reader-muted hover:bg-black/5'
-                          }`}
-                        >
-                          {entry.title}
-                        </button>
-                      ))}
+                    <nav className="space-y-0.5">
+                      {doc.toc.map((entry, idx) => {
+                        const isActive = sectionIndex === entry.section;
+                        return (
+                          <button
+                            key={`${entry.section}-${idx}`}
+                            type="button"
+                            onClick={() => goToSection(entry.section)}
+                            style={{ paddingLeft: `${Math.max(0, entry.level - 1) * 10 + 10}px` }}
+                            className={`block w-full border-l-2 py-1.5 pr-2 text-left text-xs leading-snug ${
+                              isActive
+                                ? 'rounded-r-md border-[var(--brand-accent)] bg-[var(--reader-subtle)]/75 font-semibold text-[var(--reader-ink)]'
+                                : 'border-transparent reader-muted hover:text-[var(--reader-ink)]'
+                            }`}
+                          >
+                            {entry.title}
+                          </button>
+                        );
+                      })}
                     </nav>
                   ) : (
                     <p className="reader-muted px-2 py-4 text-xs">No table of contents available.</p>
@@ -643,10 +676,10 @@ export function EpubReader({
                         key={h.id}
                         type="button"
                         onClick={() => companion.openSavedHighlight(h)}
-                        className="block w-full rounded-lg border border-[var(--reader-border)] p-2.5 text-left text-xs hover:bg-black/5"
+                        className="block w-full rounded-lg border-l-2 border-[var(--brand-accent)] bg-[var(--reader-subtle)]/50 px-3 py-2.5 text-left text-xs hover:bg-[var(--reader-subtle)]"
                       >
                         <p className="line-clamp-2 font-serif leading-snug">{h.exact}</p>
-                        <p className="reader-muted mt-1 font-mono text-[10px]">
+                        <p className="reader-muted mt-1 font-mono text-[9.5px]">
                           Chapter {h.section + 1}
                         </p>
                       </button>
@@ -660,18 +693,18 @@ export function EpubReader({
           </aside>
         )}
 
-        <main className="relative min-h-0 min-w-0 flex-1">
+        <main className="relative min-h-0 min-w-0 flex-1 bg-[var(--reader-bg)]">
           {loading && (
             <div className="reader-muted absolute inset-0 z-10 flex items-center justify-center text-sm">
               Loading EPUB…
             </div>
           )}
           {error && (
-            <div className="mx-auto mt-10 max-w-lg rounded-lg border border-red-300 bg-red-50 px-5 py-4 text-sm text-red-900">
+            <div className="mx-auto mt-10 max-w-lg rounded-xl border border-red-300/70 bg-red-50 px-5 py-4 text-sm text-red-900">
               {error}
             </div>
           )}
-          <div ref={hostRef} className="h-full w-full" />
+          <div ref={hostRef} className="h-full w-full bg-[var(--reader-bg)]" />
         </main>
 
         <ExplanationDrawer
@@ -733,10 +766,13 @@ function ThemeButton({ active, label, onClick, icon }: ThemeButtonProps) {
     <button
       type="button"
       aria-label={label}
+      title={label}
       aria-pressed={active}
       onClick={onClick}
-      className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
-        active ? 'bg-[var(--color-accent)] text-stone-950' : 'hover:bg-black/10'
+      className={`inline-flex h-7 w-7 items-center justify-center rounded-md ${
+        active
+          ? 'bg-[var(--brand-accent)] text-[#1C1B18]'
+          : 'text-[var(--reader-muted)] hover:text-[var(--reader-ink)]'
       }`}
     >
       {icon}

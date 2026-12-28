@@ -1,24 +1,51 @@
-import { useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  ArrowRight,
   BookOpen,
   CheckCircle2,
   Database,
   FileText,
   HardDrive,
+  Highlighter,
+  Image as ImageIcon,
+  Moon,
+  Plus,
+  Search,
   Sparkles,
+  Sun,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import type { DocumentSummary, HealthResponse, UploadDocumentResponse } from '../../shared/types.ts';
+import type {
+  DocumentSummary,
+  HealthResponse,
+  ReadingTheme,
+  RecentHighlightSummary,
+  UploadDocumentResponse,
+} from '../../shared/types.ts';
+import { computeReadingProgress } from '../lib/book-cover.ts';
+import { BookCover } from './BookCover.tsx';
 
 interface LibraryViewProps {
   documents: DocumentSummary[];
+  recentHighlights: RecentHighlightSummary[];
   loading: boolean;
   health: HealthResponse | null;
   healthError: string | null;
+  theme: ReadingTheme;
+  onThemeChange: (theme: ReadingTheme) => void;
   onUpload: (file: File) => Promise<UploadDocumentResponse>;
-  onOpen: (documentId: string) => void;
+  onOpen: (documentId: string, highlightId?: string) => void;
   onDelete: (documentId: string) => Promise<void>;
 }
 
@@ -34,29 +61,114 @@ function formatBytes(bytes: number): string {
 }
 
 function formatDate(iso: string | null): string {
-  if (!iso) return 'Never opened';
+  if (!iso) return 'Just added';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function formatLocationChip(h: RecentHighlightSummary): string {
+  if (h.documentFormat === 'pdf') return `p. ${h.section}`;
+  if (h.documentFormat === 'epub') return `Ch. ${h.section + 1}`;
+  return `Sec. ${h.section + 1}`;
+}
+
+function formatUnitCount(doc: DocumentSummary): string | null {
+  if (!doc.pageCount || doc.pageCount <= 0) return null;
+  if (doc.format === 'epub') {
+    return `${doc.pageCount} ch.`;
+  }
+  return `${doc.pageCount} p.`;
 }
 
 export function LibraryView({
   documents,
+  recentHighlights,
   loading,
   health,
   healthError,
+  theme,
+  onThemeChange,
   onUpload,
   onOpen,
   onDelete,
 }: LibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [isDragging, setIsDragging] = useState(false);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const dragDepthRef = useRef(0);
+
+  const [isDraggingWindow, setIsDraggingWindow] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [notice, setNotice] = useState<UploadNotice | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusOpen, setStatusOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const showSetupBanner = health !== null && !health.aiConfigured;
+  const allSystemsReady = Boolean(health?.aiConfigured && health?.dbReady && health?.storageReady);
+
+  useEffect(() => {
+    if (!statusOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (statusRef.current && !statusRef.current.contains(e.target as Node)) {
+        setStatusOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStatusOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [statusOpen]);
+
+  // Full-window drag-and-drop listeners
+  useEffect(() => {
+    const hasFiles = (e: globalThis.DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+    const handleDragEnter = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingWindow(true);
+    };
+    const handleDragOver = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    };
+    const handleDragLeave = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setIsDraggingWindow(false);
+      }
+    };
+    const handleDrop = (e: globalThis.DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingWindow(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (file) void handleFile(file);
+    };
+
+    window.addEventListener('dragenter', handleDragEnter);
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('drop', handleDrop);
+    return () => {
+      window.removeEventListener('dragenter', handleDragEnter);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('dragleave', handleDragLeave);
+      window.removeEventListener('drop', handleDrop);
+    };
+  });
 
   async function handleFile(file: File | undefined) {
     if (!file) return;
@@ -67,12 +179,12 @@ export function LibraryView({
       if (result.deduplicated) {
         setNotice({
           kind: 'info',
-          message: `"${result.document.title}" is already in your library (deduplicated by SHA-256).`,
+          message: `"${result.document.title}" is already on your shelf (deduplicated by SHA-256).`,
         });
       } else {
         setNotice({
           kind: 'success',
-          message: `Added "${result.document.title}" (${result.document.format.toUpperCase()}).`,
+          message: `Added "${result.document.title}" (${result.document.format.toUpperCase()}) to your shelf.`,
         });
       }
     } catch (err) {
@@ -89,15 +201,15 @@ export function LibraryView({
   }
 
   function handleInputChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    void handleFile(file);
+    void handleFile(event.target.files?.[0]);
   }
 
-  function handleDrop(event: DragEvent<HTMLDivElement>) {
+  function handleZoneDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
-    setIsDragging(false);
-    const file = event.dataTransfer.files?.[0];
-    void handleFile(file);
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingWindow(false);
+    void handleFile(event.dataTransfer.files?.[0]);
   }
 
   async function handleConfirmDelete(id: string) {
@@ -116,297 +228,739 @@ export function LibraryView({
     }
   }
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredDocuments = useMemo(() => {
+    if (!normalizedQuery) return documents;
+    return documents.filter(
+      (doc) =>
+        doc.title.toLowerCase().includes(normalizedQuery) ||
+        doc.format.toLowerCase().includes(normalizedQuery) ||
+        (doc.author && doc.author.toLowerCase().includes(normalizedQuery)),
+    );
+  }, [documents, normalizedQuery]);
+
+  // Hero is most recently opened or latest added document (already sorted by backend)
+  const heroDoc = !normalizedQuery && documents.length > 0 ? documents[0] : null;
+  const shelfDocs = heroDoc
+    ? documents.slice(1)
+    : filteredDocuments;
+
+  const totalHighlights = useMemo(
+    () => documents.reduce((sum, d) => sum + (d.highlightCount || 0), 0),
+    [documents],
+  );
+
   return (
-    <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)]">
-      <header className="border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-4xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-2.5">
+    <div className="min-h-screen bg-[var(--surface-canvas)] text-[var(--text-ink)]">
+      {/* Hidden global file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".txt,.md,.markdown,.pdf,.epub"
+        onChange={handleInputChange}
+        className="sr-only"
+        aria-label="Import a text, Markdown, PDF, or EPUB file"
+      />
+
+      {/* Full-window drag-and-drop overlay */}
+      <AnimatePresence>
+        {isDraggingWindow && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+            onDrop={handleZoneDrop}
+            onDragOver={(e) => e.preventDefault()}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--surface-canvas)]/88 p-6 backdrop-blur-md"
+          >
+            <div className="flex max-w-md flex-col items-center rounded-2xl border-2 border-dashed border-[var(--brand-accent)] bg-[var(--surface-card)] px-10 py-12 text-center shadow-2xl">
+              <span className="inline-flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--brand-accent)] text-[#1C1B18]">
+                <Upload className="h-6 w-6" />
+              </span>
+              <p className="mt-4 font-serif text-2xl font-semibold tracking-tight">
+                Drop to shelve this book
+              </p>
+              <p className="mt-1.5 text-xs text-[var(--text-muted)]">
+                Drop .txt, .md, .pdf, or .epub to add to your library
+              </p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Single-row top bar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--line-border)]/80 bg-[var(--surface-header)] backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Logo mark */}
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="flex shrink-0 items-center gap-2.5 text-left"
+          >
             <span
               aria-hidden="true"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--color-accent)] text-[var(--color-ink)]"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--brand-accent)] text-[#1C1B18] shadow-[inset_0_-1px_0_rgba(0,0,0,0.12)]"
             >
               <BookOpen className="h-4 w-4" />
             </span>
-            <span className="font-serif text-xl font-semibold tracking-tight">UnderstandME</span>
-          </div>
-          <span className="rounded-full border border-[var(--color-border)] px-3 py-1 text-xs font-medium text-[var(--color-muted)]">
-            Local-first · Phase 1
-          </span>
-        </div>
-      </header>
+            <span className="font-serif text-lg font-semibold tracking-[-0.02em] sm:text-xl">
+              UnderstandME
+            </span>
+          </button>
 
-      <main className="mx-auto max-w-4xl px-6 py-10 sm:py-14">
-        {showSetupBanner && (
-          <div
-            role="status"
-            className="mb-8 flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3.5 text-sm text-amber-950"
-          >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            <div>
-              <p className="font-semibold">Gemini API key not configured</p>
-              <p className="mt-0.5 leading-relaxed text-amber-900">
-                Reading and local uploads work normally. Add{' '}
-                <code className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs">GEMINI_API_KEY</code> to{' '}
-                <code className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs">.env.local</code> before M2 to
-                enable AI explanations and visuals.
-              </p>
+          {/* Right cluster: Search (when populated) + Status dot pill + Import */}
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+            {documents.length > 0 && (
+              <div className="relative hidden w-48 sm:block md:w-64">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search library…"
+                  aria-label="Search library"
+                  className="h-8 w-full rounded-lg border border-[var(--line-border)] bg-[var(--surface-card)]/80 pl-8 pr-7 text-xs text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-ink)] focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-ink)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* System Status dot pill + popover */}
+            <div ref={statusRef} className="relative">
+              <button
+                type="button"
+                aria-label="System status"
+                aria-haspopup="dialog"
+                aria-expanded={statusOpen}
+                onClick={() => setStatusOpen((prev) => !prev)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--line-border)] bg-[var(--surface-card)]/75 px-2.5 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--text-muted)]/60 hover:text-[var(--text-ink)]"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-full ${
+                    healthError
+                      ? 'bg-[var(--brand-signal)]'
+                      : allSystemsReady
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-400'
+                  }`}
+                />
+                <span className="hidden md:inline">
+                  {healthError ? 'Offline' : allSystemsReady ? 'Ready' : 'Status'}
+                </span>
+              </button>
+
+              <AnimatePresence>
+                {statusOpen && (
+                  <motion.div
+                    role="dialog"
+                    aria-label="System status details"
+                    initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                    transition={{ duration: 0.14 }}
+                    className="editorial-card absolute right-0 top-full z-40 mt-2 w-72 overflow-hidden rounded-xl p-4"
+                  >
+                    <div className="mb-3 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                        Local Workspace
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        {health?.nodeVersion ?? 'Node'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5 text-xs">
+                      <StatusRow
+                        icon={<Sparkles className="h-3.5 w-3.5" />}
+                        label="AI Service"
+                        value={health ? (health.aiConfigured ? 'Configured' : 'Needs key') : 'Checking…'}
+                        ready={health?.aiConfigured ?? false}
+                      />
+                      <StatusRow
+                        icon={<Database className="h-3.5 w-3.5" />}
+                        label="SQLite Store"
+                        value={health ? (health.dbReady ? 'Ready' : 'Offline') : 'Checking…'}
+                        ready={health?.dbReady ?? false}
+                      />
+                      <StatusRow
+                        icon={<HardDrive className="h-3.5 w-3.5" />}
+                        label="Local Storage"
+                        value={health ? (health.storageReady ? 'Ready' : 'Offline') : 'Checking…'}
+                        ready={health?.storageReady ?? false}
+                      />
+                    </div>
+
+                    {health && (
+                      <div className="mt-3.5 border-t border-[var(--line-border)] pt-3 font-mono text-[10px] leading-relaxed text-[var(--text-muted)]">
+                        <p className="truncate">Text: {health.models.text}</p>
+                        <p className="truncate">Image: {health.models.image}</p>
+                      </div>
+                    )}
+
+                    <div className="mt-3.5 border-t border-[var(--line-border)] pt-3">
+                      <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                        Appearance
+                      </p>
+                      <div
+                        role="group"
+                        aria-label="Workspace theme"
+                        className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--surface-subtle)] p-0.5 text-[11px]"
+                      >
+                        {(
+                          [
+                            { id: 'light', label: 'Paper', icon: <Sun className="h-3 w-3" /> },
+                            { id: 'sepia', label: 'Sepia', icon: <BookOpen className="h-3 w-3" /> },
+                            { id: 'dark', label: 'Night', icon: <Moon className="h-3 w-3" /> },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={theme === opt.id}
+                            onClick={() => onThemeChange(opt.id)}
+                            className={`inline-flex items-center justify-center gap-1 rounded-md py-1 font-medium ${
+                              theme === opt.id
+                                ? 'bg-[var(--brand-accent)] text-[#1C1B18]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-ink)]'
+                            }`}
+                          >
+                            {opt.icon}
+                            <span>{opt.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-          </div>
-        )}
 
-        {healthError && (
-          <div
-            role="alert"
-            className="mb-8 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3.5 text-sm text-red-900"
-          >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-            <div>
-              <p className="font-semibold">Server health check unavailable</p>
-              <p className="mt-0.5">{healthError}</p>
-            </div>
-          </div>
-        )}
-
-        <section className="max-w-2xl">
-          <h1 className="font-serif text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
-            Read deeply. Understand{' '}
-            <mark className="whitespace-nowrap rounded-sm bg-[var(--color-accent)] px-1.5 py-0.5 text-[var(--color-ink)]">
-              on demand
-            </mark>
-            .
-          </h1>
-          <p className="mt-4 text-base leading-7 text-[var(--color-muted)]">
-            Import local plain text, Markdown, PDF, or EPUB documents into your private library. Files stay in{' '}
-            <code className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs">data/</code> and index into built-in
-            SQLite—no accounts and no background AI calls.
-          </p>
-        </section>
-
-        <section className="mt-8" aria-label="Upload document">
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-            className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
-              isDragging
-                ? 'border-stone-900 bg-amber-50/70'
-                : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-stone-400'
-            }`}
-          >
-            <Upload className="h-6 w-6 text-[var(--color-muted)]" />
-            <p className="mt-3 text-sm font-medium text-[var(--color-ink)]">
-              {isUploading ? 'Uploading document…' : 'Drop a .txt, .md, .pdf, or .epub file here'}
-            </p>
-            <p className="mt-1 text-xs text-[var(--color-muted)]">
-              UTF-8 .txt / .md, .pdf, or .epub · up to 25 MB · SHA-256 deduplicated
-            </p>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".txt,.md,.markdown,.pdf,.epub"
-              onChange={handleInputChange}
-              className="sr-only"
-              aria-label="Choose a text, Markdown, PDF, or EPUB file"
-            />
             <button
               type="button"
               disabled={isUploading}
               onClick={() => fileInputRef.current?.click()}
-              className="mt-4 inline-flex items-center gap-2 rounded-lg border border-stone-900 bg-stone-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-stone-800 disabled:opacity-50"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--text-ink)] px-3 text-xs font-semibold text-[var(--surface-canvas)] hover:opacity-90 disabled:opacity-50"
             >
-              <Upload className="h-3.5 w-3.5" />
-              Choose file
+              <Plus className="h-3.5 w-3.5" />
+              <span>{isUploading ? 'Importing…' : 'Import'}</span>
             </button>
           </div>
+        </div>
+      </header>
 
+      {/* Optional non-blocking setup banner */}
+      {showSetupBanner && (
+        <div className="border-b border-amber-300/60 bg-amber-50/90 text-amber-950 dark:border-amber-700/40 dark:bg-amber-950/30 dark:text-amber-100">
+          <div className="mx-auto flex max-w-6xl items-center gap-2.5 px-4 py-2 text-xs sm:px-6">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <p>
+              Add <code className="rounded bg-amber-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-amber-900/60">GEMINI_API_KEY</code> to{' '}
+              <code className="rounded bg-amber-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-amber-900/60">.env.local</code> and restart to enable AI explanations and visuals.
+            </p>
+          </div>
+        </div>
+      )}
+
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
+        {healthError && (
+          <div
+            role="alert"
+            className="mb-6 flex items-start gap-3 rounded-xl border border-red-300/70 bg-red-50 px-4 py-3 text-sm text-red-900"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <div>
+              <p className="font-semibold">Server health check unavailable</p>
+              <p className="mt-0.5 text-xs">{healthError}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile search input */}
+        {documents.length > 0 && (
+          <div className="relative mb-6 sm:hidden">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search library…"
+              aria-label="Search library"
+              className="h-9 w-full rounded-lg border border-[var(--line-border)] bg-[var(--surface-card)] pl-9 pr-8 text-xs text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-ink)] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Upload feedback toast/notice */}
+        <AnimatePresence>
           {notice && (
-            <div
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
               role={notice.kind === 'error' ? 'alert' : 'status'}
-              className={`mt-3 flex items-start gap-2.5 rounded-lg border px-4 py-3 text-sm ${
+              className={`mb-6 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
                 notice.kind === 'error'
-                  ? 'border-red-200 bg-red-50 text-red-900'
+                  ? 'border-red-300/80 bg-red-50 text-red-900'
                   : notice.kind === 'info'
-                    ? 'border-stone-300 bg-stone-100 text-stone-800'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    ? 'border-[var(--line-border)] bg-[var(--surface-subtle)] text-[var(--text-ink)]'
+                    : 'border-emerald-300/80 bg-emerald-50 text-emerald-950'
               }`}
             >
-              {notice.kind === 'error' ? (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              ) : (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-              )}
-              <span>{notice.message}</span>
-            </div>
+              <div className="flex items-center gap-2.5">
+                {notice.kind === 'error' ? (
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                )}
+                <span>{notice.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss notice"
+                className="shrink-0 opacity-60 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </motion.div>
           )}
-        </section>
+        </AnimatePresence>
 
-        <section className="mt-10" aria-label="Library documents">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--color-muted)]">
-              Your Library ({documents.length})
-            </h2>
+        {loading ? (
+          <div className="editorial-card rounded-2xl p-12 text-center text-sm text-[var(--text-muted)]">
+            Preparing your reading desk…
           </div>
+        ) : documents.length === 0 ? (
+          /* EMPTY STATE: warm editorial welcome + dropzone */
+          <motion.section
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+            className="mx-auto max-w-2xl py-6 sm:py-14"
+          >
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-[var(--text-muted)]">
+              Personal Reading Desk
+            </p>
+            <h1 className="mt-3 font-serif text-4xl font-medium leading-[1.1] tracking-[-0.025em] sm:text-6xl">
+              Read deeply. Understand{' '}
+              <mark className="whitespace-nowrap rounded-[3px] bg-[var(--brand-accent)] px-2 py-0.5 text-[#1C1B18]">
+                on demand
+              </mark>
+              .
+            </h1>
+            <p className="mt-5 max-w-xl text-base leading-7 text-[var(--text-muted)]">
+              A quiet, local-first study shelf for your books, papers, and notes. Highlight any
+              passage to unpack its meaning, generate a visual diagram, or ask a follow-up — all
+              stored privately on this machine.
+            </p>
 
-          {loading ? (
-            <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-8 text-center text-sm text-[var(--color-muted)]">
-              Loading library…
+            <div
+              onDrop={handleZoneDrop}
+              onDragOver={(e) => e.preventDefault()}
+              className="editorial-card mt-10 flex flex-col items-center rounded-2xl border-dashed px-6 py-12 text-center sm:py-14"
+            >
+              <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--text-ink)]">
+                <Upload className="h-5 w-5" />
+              </span>
+              <p className="mt-4 font-serif text-xl font-medium tracking-tight">
+                {isUploading ? 'Shelving document…' : 'Place your first book on the desk'}
+              </p>
+              <p className="mt-1.5 text-xs text-[var(--text-muted)]">
+                Drop a <span className="font-mono">.txt</span>,{' '}
+                <span className="font-mono">.md</span>,{' '}
+                <span className="font-mono">.pdf</span>, or{' '}
+                <span className="font-mono">.epub</span> file · up to 25 MB · SHA-256 deduplicated
+              </p>
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="mt-6 inline-flex items-center gap-2 rounded-lg bg-[var(--text-ink)] px-5 py-2.5 text-xs font-semibold text-[var(--surface-canvas)] hover:opacity-90 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Choose file
+              </button>
             </div>
-          ) : documents.length === 0 ? (
-            <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-10 text-center">
-              <FileText className="mx-auto h-6 w-6 text-[var(--color-muted)]" />
-              <p className="mt-3 text-sm font-medium text-[var(--color-ink)]">No documents yet</p>
-              <p className="mt-1 text-xs text-[var(--color-muted)]">
-                Upload a `.txt` or `.md` file above to start reading.
+          </motion.section>
+        ) : (
+          /* POPULATED READING DESK */
+          <div className="space-y-10 sm:space-y-12">
+            {/* Compact editorial desk greeting & summary */}
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h1 className="font-serif text-3xl font-medium tracking-[-0.02em] sm:text-4xl">
+                  Your Reading Desk
+                </h1>
+                <p className="mt-1 text-sm text-[var(--text-muted)]">
+                  {documents.length} {documents.length === 1 ? 'volume' : 'volumes'} on your shelf
+                  {totalHighlights > 0
+                    ? ` · ${totalHighlights} saved ${totalHighlights === 1 ? 'highlight' : 'highlights'}`
+                    : ''}
+                </p>
+              </div>
+              <p className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--text-muted)] sm:block">
+                Drop any file to import
               </p>
             </div>
-          ) : (
-            <ul className="divide-y divide-[var(--color-border)] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
-              {documents.map((doc) => {
-                const isConfirming = confirmDeleteId === doc.id;
-                const isDeleting = deletingId === doc.id;
-                return (
-                  <li
-                    key={doc.id}
-                    className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+
+            {/* Continue Reading Hero Card */}
+            {heroDoc && (
+              <motion.section
+                aria-label="Continue reading"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <div className="editorial-card editorial-card-interactive group grid overflow-hidden rounded-2xl sm:grid-cols-[200px_1fr] md:grid-cols-[230px_1fr]">
+                  {/* Typographic cover column */}
+                  <button
+                    type="button"
+                    onClick={() => onOpen(heroDoc.id)}
+                    className="flex items-center justify-center bg-[var(--surface-subtle)] p-6 text-left sm:p-5"
                   >
-                    <button
-                      type="button"
-                      onClick={() => onOpen(doc.id)}
-                      className="min-w-0 flex-1 text-left"
-                    >
+                    <BookCover
+                      id={heroDoc.id}
+                      title={heroDoc.title}
+                      author={heroDoc.author}
+                      format={heroDoc.format}
+                      size="hero"
+                      className="w-36 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:rotate-[-0.5deg] sm:w-full"
+                    />
+                  </button>
+
+                  {/* Metadata & progress column */}
+                  <div className="flex flex-col justify-between p-6 sm:p-8">
+                    <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-serif text-lg font-semibold text-[var(--color-ink)] hover:underline">
-                          {doc.title}
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--brand-accent)]/35 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-ink)]">
+                          Continue reading
                         </span>
-                        <span className="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-stone-700">
-                          {doc.format}
+                        <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                          {heroDoc.format}
                         </span>
-                        {doc.needsOcr && (
-                          <span className="shrink-0 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                            Scanned / Needs OCR
+                        {heroDoc.highlightCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)]">
+                            <Highlighter className="h-3 w-3" />
+                            {heroDoc.highlightCount}
+                          </span>
+                        )}
+                        {heroDoc.needsOcr && (
+                          <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            Needs OCR
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 text-xs text-[var(--color-muted)]">
-                        {formatBytes(doc.byteSize)}
-                        {doc.pageCount
-                          ? doc.format === 'epub'
-                            ? ` · ${doc.pageCount} chapter${doc.pageCount === 1 ? '' : 's'}`
-                            : ` · ${doc.pageCount} page${doc.pageCount === 1 ? '' : 's'}`
-                          : ''}
-                        {` · Added ${formatDate(doc.createdAt)}`}
-                        {doc.lastOpenedAt ? ` · Opened ${formatDate(doc.lastOpenedAt)}` : ''}
-                        {doc.format === 'pdf' && doc.progressSection > 0
-                          ? ` · Page ${doc.progressSection}`
-                          : doc.format === 'epub' && doc.progressSection > 0
-                            ? ` · Chapter ${doc.progressSection + 1}`
-                            : doc.progressSection > 0
-                              ? ` · Section ${doc.progressSection}`
-                              : ''}
-                      </p>
-                    </button>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      {isConfirming ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isDeleting}
-                            onClick={() => void handleConfirmDelete(doc.id)}
-                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-                          >
-                            {isDeleting ? 'Deleting…' : 'Confirm'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isDeleting}
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-muted)] transition-colors hover:bg-stone-50"
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onOpen(doc.id)}
-                            className="rounded-lg border border-stone-900 bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-stone-800"
-                          >
-                            Open
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(doc.id)}
-                            aria-label={`Delete ${doc.title}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--color-border)] text-[var(--color-muted)] transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </>
+                      <h2 className="mt-4 font-serif text-2xl font-semibold leading-tight tracking-[-0.02em] sm:text-3xl">
+                        <button
+                          type="button"
+                          onClick={() => onOpen(heroDoc.id)}
+                          className="text-left hover:underline decoration-[var(--brand-accent)] decoration-2 underline-offset-4"
+                        >
+                          {heroDoc.title}
+                        </button>
+                      </h2>
+                      {heroDoc.author && (
+                        <p className="mt-1.5 text-sm text-[var(--text-muted)]">{heroDoc.author}</p>
                       )}
+                      <p className="mt-2 text-xs text-[var(--text-muted)]">
+                        {formatBytes(heroDoc.byteSize)}
+                        {formatUnitCount(heroDoc) ? ` · ${formatUnitCount(heroDoc)}` : ''}
+                        {heroDoc.lastOpenedAt
+                          ? ` · Last opened ${formatDate(heroDoc.lastOpenedAt)}`
+                          : ` · Added ${formatDate(heroDoc.createdAt)}`}
+                      </p>
                     </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
 
-        <section aria-label="System status" className="mt-10 grid gap-3 sm:grid-cols-3">
-          <StatusCard
-            icon={<Sparkles className="h-4 w-4" />}
-            label="AI Service"
-            value={health ? (health.aiConfigured ? 'Configured' : 'Needs API key') : 'Checking…'}
-            ready={health?.aiConfigured ?? false}
-          />
-          <StatusCard
-            icon={<Database className="h-4 w-4" />}
-            label="SQLite Store"
-            value={health ? (health.dbReady ? 'Ready' : 'Offline') : 'Checking…'}
-            ready={health?.dbReady ?? false}
-          />
-          <StatusCard
-            icon={<HardDrive className="h-4 w-4" />}
-            label="Local Storage"
-            value={health ? (health.storageReady ? 'Ready' : 'Offline') : 'Checking…'}
-            ready={health?.storageReady ?? false}
-          />
-        </section>
+                    <div className="mt-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                      {(() => {
+                        const progress = computeReadingProgress(heroDoc);
+                        return (
+                          <div className="w-full max-w-xs">
+                            <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                              <span className="font-medium text-[var(--text-muted)]">
+                                {progress.label}
+                              </span>
+                              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                {Math.round(progress.ratio * 100)}%
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                              <div
+                                className="h-full rounded-full bg-[var(--brand-accent)] transition-all duration-300"
+                                style={{ width: `${Math.max(progress.ratio * 100, heroDoc.lastOpenedAt ? 4 : 0)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
 
-        {health && (
-          <p className="mt-4 font-mono text-xs text-[var(--color-muted)]">
-            Node {health.nodeVersion} · text: {health.models.text} · image: {health.models.image}
-          </p>
+                      <button
+                        type="button"
+                        onClick={() => onOpen(heroDoc.id)}
+                        className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-[var(--text-ink)] px-5 text-xs font-semibold text-[var(--surface-canvas)] hover:opacity-90"
+                      >
+                        <span>Continue reading</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </motion.section>
+            )}
+
+            {/* Recent Highlights strip (only when present and not searching) */}
+            {!normalizedQuery && recentHighlights.length > 0 && (
+              <motion.section
+                aria-label="Recent highlights"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.32, delay: 0.06, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <div className="mb-3.5 flex items-center justify-between">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-muted)]">
+                    Recent Highlights
+                  </h2>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                    Jump back to passage
+                  </span>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {recentHighlights.map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => onOpen(h.documentId, h.id)}
+                      className="editorial-card editorial-card-interactive group flex flex-col justify-between rounded-xl p-4 text-left"
+                    >
+                      <blockquote className="line-clamp-3 border-l-2 border-[var(--brand-accent)] pl-3 font-serif text-[14.5px] leading-snug text-[var(--text-ink)]">
+                        {h.snippet}
+                      </blockquote>
+
+                      <div className="mt-3.5 flex items-center justify-between gap-2 pt-2 border-t border-[var(--line-border)]/70">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-[11px] font-medium text-[var(--text-muted)] group-hover:text-[var(--text-ink)]">
+                            {h.documentTitle}
+                          </span>
+                          <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-[var(--text-muted)]">
+                            {formatLocationChip(h)}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1 text-[var(--text-muted)]">
+                          {h.hasText && (
+                            <span title="Saved text explanation" className="inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--surface-subtle)]">
+                              <Sparkles className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                          {h.hasImage && (
+                            <span title="Saved visual explanation" className="inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--surface-subtle)]">
+                              <ImageIcon className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </motion.section>
+            )}
+
+            {/* Your Shelf grid */}
+            <motion.section
+              aria-label="Your shelf"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-muted)]">
+                  {normalizedQuery
+                    ? `Matches (${filteredDocuments.length})`
+                    : heroDoc
+                      ? `Your Shelf (${shelfDocs.length})`
+                      : `Your Shelf (${documents.length})`}
+                </h2>
+              </div>
+
+              {shelfDocs.length === 0 ? (
+                <div className="editorial-card rounded-xl p-8 text-center">
+                  <FileText className="mx-auto h-5 w-5 text-[var(--text-muted)]" />
+                  <p className="mt-2.5 text-sm font-medium">
+                    {normalizedQuery
+                      ? `No volumes match "${searchQuery}".`
+                      : 'All of your reading is front and center above.'}
+                  </p>
+                  {normalizedQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="mt-3 text-xs font-semibold underline decoration-[var(--brand-accent)] underline-offset-4"
+                    >
+                      Clear search
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="mt-3 text-xs font-semibold underline decoration-[var(--brand-accent)] underline-offset-4"
+                    >
+                      Import another volume
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                  {shelfDocs.map((doc) => {
+                    const progress = computeReadingProgress(doc);
+                    const isConfirming = confirmDeleteId === doc.id;
+                    const isDeleting = deletingId === doc.id;
+
+                    return (
+                      <article
+                        key={doc.id}
+                        className="editorial-card editorial-card-interactive group relative flex flex-col overflow-hidden rounded-xl"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpen(doc.id)}
+                          className="relative flex items-center justify-center bg-[var(--surface-subtle)] p-4 pb-3"
+                        >
+                          <BookCover
+                            id={doc.id}
+                            title={doc.title}
+                            author={doc.author}
+                            format={doc.format}
+                            size="shelf"
+                            className="w-full max-w-[140px] transition-transform duration-300 group-hover:-translate-y-0.5"
+                          />
+                        </button>
+
+                        <div className="flex flex-1 flex-col justify-between p-3.5">
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => onOpen(doc.id)}
+                              className="line-clamp-2 text-left font-serif text-[15px] font-semibold leading-snug text-[var(--text-ink)] hover:underline decoration-[var(--brand-accent)] decoration-2 underline-offset-2"
+                            >
+                              {doc.title}
+                            </button>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                              <span className="font-mono text-[9.5px] font-semibold uppercase">
+                                {doc.format}
+                              </span>
+                              {formatUnitCount(doc) && <span>· {formatUnitCount(doc)}</span>}
+                              {doc.highlightCount > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  · <Highlighter className="h-2.5 w-2.5" /> {doc.highlightCount}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-3">
+                            {/* Thin progress bar */}
+                            <div className="mb-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                              <div
+                                className="h-full rounded-full bg-[var(--brand-accent)]"
+                                style={{ width: `${Math.max(progress.ratio * 100, doc.lastOpenedAt ? 5 : 0)}%` }}
+                              />
+                            </div>
+
+                            {isConfirming ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() => void handleConfirmDelete(doc.id)}
+                                  className="flex-1 rounded-md bg-red-600 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                                >
+                                  {isDeleting ? 'Removing…' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="rounded-md border border-[var(--line-border)] px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)]"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                                <span>{progress.label}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(doc.id)}
+                                  aria-label={`Delete ${doc.title}`}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-70 hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </motion.section>
+          </div>
         )}
       </main>
     </div>
   );
 }
 
-interface StatusCardProps {
-  icon: ReactNode;
+interface StatusRowProps {
+  icon: React.ReactNode;
   label: string;
   value: string;
   ready: boolean;
 }
 
-function StatusCard({ icon, label, value, ready }: StatusCardProps) {
+function StatusRow({ icon, label, value, ready }: StatusRowProps) {
   return (
-    <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
-      <div className="flex items-center justify-between text-[var(--color-muted)]">
-        <span className="text-xs font-medium uppercase tracking-wider">{label}</span>
+    <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2 text-[var(--text-muted)]">
         {icon}
+        <span>{label}</span>
       </div>
-      <div className="mt-2 flex items-center gap-2">
+      <div className="flex items-center gap-1.5 font-medium text-[var(--text-ink)]">
         <span
           aria-hidden="true"
-          className={`h-2 w-2 rounded-full ${ready ? 'bg-emerald-500' : 'bg-amber-400'}`}
+          className={`h-1.5 w-1.5 rounded-full ${ready ? 'bg-emerald-500' : 'bg-amber-400'}`}
         />
-        <span className="text-sm font-semibold text-[var(--color-ink)]">{value}</span>
+        <span>{value}</span>
       </div>
     </div>
   );

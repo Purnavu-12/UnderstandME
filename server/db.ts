@@ -11,6 +11,7 @@ import type {
   ExplanationRecord,
   HighlightRecord,
   HighlightWithExplanations,
+  RecentHighlightSummary,
   TextLocator,
   TocEntry,
 } from '../shared/types.ts';
@@ -27,8 +28,21 @@ interface DocumentRow {
   needs_ocr: number;
   toc_json: string;
   progress_section: number;
+  highlight_count: number;
   created_at: string;
   last_opened_at: string | null;
+}
+
+interface RecentHighlightRow {
+  id: string;
+  document_id: string;
+  document_title: string;
+  document_format: string;
+  section: number;
+  exact: string;
+  has_text: number;
+  has_image: number;
+  created_at: string;
 }
 
 interface HighlightRow {
@@ -125,6 +139,7 @@ export interface DatabaseService {
   findHighlightByLocator(documentId: string, locator: TextLocator): HighlightRecord | null;
   getHighlightById(id: string): HighlightRecord | null;
   listHighlightsForDocument(documentId: string): HighlightWithExplanations[];
+  listRecentHighlights(limit?: number): RecentHighlightSummary[];
   insertHighlight(input: InsertHighlightInput): HighlightRecord;
   deleteHighlight(id: string): { deleted: boolean; assetKeys: string[] };
   getExplanationById(id: string): StoredExplanation | null;
@@ -165,8 +180,31 @@ function mapSummary(row: DocumentRow): DocumentSummary {
     pageCount: row.page_count,
     needsOcr: Boolean(row.needs_ocr),
     progressSection: row.progress_section,
+    highlightCount: Number(row.highlight_count ?? 0),
     createdAt: row.created_at,
     lastOpenedAt: row.last_opened_at,
+  };
+}
+
+function makeHighlightSnippet(exact: string, maxChars = 140): string {
+  const normalized = exact.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxChars) return normalized;
+  const sliced = normalized.slice(0, maxChars).replace(/\s+\S*$/, '').trim();
+  return `${sliced || normalized.slice(0, maxChars).trim()}…`;
+}
+
+function mapRecentHighlight(row: RecentHighlightRow): RecentHighlightSummary {
+  return {
+    id: row.id,
+    documentId: row.document_id,
+    documentTitle: row.document_title,
+    documentFormat: row.document_format as DocumentFormat,
+    section: row.section,
+    exact: row.exact,
+    snippet: makeHighlightSnippet(row.exact),
+    hasText: Boolean(row.has_text),
+    hasImage: Boolean(row.has_image),
+    createdAt: row.created_at,
   };
 }
 
@@ -300,24 +338,40 @@ export function createDatabase(dbPath: string): DatabaseService {
   }
 
   const stmtListDocs = db.prepare(`
-    SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
-           needs_ocr, toc_json, progress_section, created_at, last_opened_at
-    FROM documents
-    ORDER BY COALESCE(last_opened_at, created_at) DESC, created_at DESC
+    SELECT d.id, d.title, d.author, d.format, d.storage_key, d.sha256, d.byte_size, d.page_count,
+           d.needs_ocr, d.toc_json, d.progress_section, d.created_at, d.last_opened_at,
+           COUNT(h.id) AS highlight_count
+    FROM documents d
+    LEFT JOIN highlights h ON h.document_id = d.id
+    GROUP BY d.id
+    ORDER BY COALESCE(d.last_opened_at, d.created_at) DESC, d.created_at DESC
   `);
 
   const stmtGetDocById = db.prepare(`
-    SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
-           needs_ocr, toc_json, progress_section, created_at, last_opened_at
-    FROM documents
-    WHERE id = ?
+    SELECT d.id, d.title, d.author, d.format, d.storage_key, d.sha256, d.byte_size, d.page_count,
+           d.needs_ocr, d.toc_json, d.progress_section, d.created_at, d.last_opened_at,
+           (SELECT COUNT(*) FROM highlights h WHERE h.document_id = d.id) AS highlight_count
+    FROM documents d
+    WHERE d.id = ?
   `);
 
   const stmtGetDocBySha = db.prepare(`
-    SELECT id, title, author, format, storage_key, sha256, byte_size, page_count,
-           needs_ocr, toc_json, progress_section, created_at, last_opened_at
-    FROM documents
-    WHERE sha256 = ?
+    SELECT d.id, d.title, d.author, d.format, d.storage_key, d.sha256, d.byte_size, d.page_count,
+           d.needs_ocr, d.toc_json, d.progress_section, d.created_at, d.last_opened_at,
+           (SELECT COUNT(*) FROM highlights h WHERE h.document_id = d.id) AS highlight_count
+    FROM documents d
+    WHERE d.sha256 = ?
+  `);
+
+  const stmtListRecentHighlights = db.prepare(`
+    SELECT h.id, h.document_id, d.title AS document_title, d.format AS document_format,
+           h.section, h.exact, h.created_at,
+           EXISTS(SELECT 1 FROM explanations e WHERE e.highlight_id = h.id AND e.modality = 'text') AS has_text,
+           EXISTS(SELECT 1 FROM explanations e WHERE e.highlight_id = h.id AND e.modality = 'image') AS has_image
+    FROM highlights h
+    INNER JOIN documents d ON d.id = h.document_id
+    ORDER BY h.created_at DESC, h.rowid DESC
+    LIMIT ?
   `);
 
   const stmtInsertDoc = db.prepare(`
@@ -537,6 +591,12 @@ export function createDatabase(dbPath: string): DatabaseService {
     });
   }
 
+  function listRecentHighlights(limit = 6): RecentHighlightSummary[] {
+    const safeLimit = Math.min(20, Math.max(1, Number.isFinite(limit) ? Math.trunc(limit) : 6));
+    const rows = stmtListRecentHighlights.all(safeLimit) as unknown as RecentHighlightRow[];
+    return rows.map(mapRecentHighlight);
+  }
+
   function insertHighlight(input: InsertHighlightInput): HighlightRecord {
     const id = input.id ?? crypto.randomUUID();
     const now = new Date().toISOString();
@@ -686,6 +746,7 @@ export function createDatabase(dbPath: string): DatabaseService {
     findHighlightByLocator,
     getHighlightById,
     listHighlightsForDocument,
+    listRecentHighlights,
     insertHighlight,
     deleteHighlight,
     getExplanationById,

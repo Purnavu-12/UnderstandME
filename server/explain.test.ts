@@ -452,4 +452,85 @@ describe('server/explain', () => {
     const quotaJson = await quotaRes.json();
     expect(quotaJson.error).toMatch(/billing-enabled/i);
   });
+
+  it('exposes highlightCount on documents list and serves GET /api/highlights/recent with clamped limit', async () => {
+    const emptyDocsRes = await fetch(`${baseUrl}/api/documents`);
+    const emptyDocs = await emptyDocsRes.json();
+    expect(emptyDocs.documents[0].highlightCount).toBe(0);
+
+    const longExact =
+      'Epistemic humility keeps readers grounded in context when analyzing subtle arguments across complex paragraphs and demanding chapters.';
+    const h1 = db.insertHighlight({
+      documentId: docId,
+      section: 2,
+      exact: longExact,
+      prefix: '',
+      suffix: '',
+      surroundingContext: longExact,
+    });
+    db.insertExplanation({
+      highlightId: h1.id,
+      cacheKey: `recent-text-${h1.id}`,
+      modality: 'text',
+      variant: 'standard',
+      promptVersion: 'v1',
+      contentMd: 'Grounded meaning.',
+      caption: null,
+      assetKey: null,
+      visualPrompt: null,
+      modelUsed: 'gemini-3.5-flash-lite',
+    });
+    const h2 = db.insertHighlight({
+      documentId: docId,
+      section: 0,
+      exact: 'Second highlight',
+      prefix: '',
+      suffix: '',
+      surroundingContext: 'Second highlight context',
+    });
+    db.insertExplanation({
+      highlightId: h2.id,
+      cacheKey: `recent-img-${h2.id}`,
+      modality: 'image',
+      variant: 'diagram',
+      promptVersion: 'v1',
+      contentMd: 'Alt text',
+      caption: 'Caption',
+      assetKey: `assets/${crypto.randomUUID()}.png`,
+      visualPrompt: 'diagram',
+      modelUsed: 'gemini-3.1-flash-lite-image',
+    });
+
+    const docsRes = await fetch(`${baseUrl}/api/documents`);
+    const docsJson = await docsRes.json();
+    expect(docsJson.documents[0].highlightCount).toBe(2);
+
+    const recentOneRes = await fetch(`${baseUrl}/api/highlights/recent?limit=1`);
+    expect(recentOneRes.status).toBe(200);
+    const recentOne = await recentOneRes.json();
+    expect(recentOne.highlights).toHaveLength(1);
+    expect(recentOne.highlights[0]).toMatchObject({
+      id: h2.id,
+      documentId: docId,
+      documentTitle: 'Test Book',
+      documentFormat: 'md',
+      section: 0,
+      hasText: false,
+      hasImage: true,
+    });
+
+    const recentAllRes = await fetch(`${baseUrl}/api/highlights/recent?limit=99`);
+    expect(recentAllRes.status).toBe(200);
+    const recentAll = await recentAllRes.json();
+    expect(recentAll.highlights).toHaveLength(2);
+    expect(recentAll.highlights[1].id).toBe(h1.id);
+    expect(recentAll.highlights[1].hasText).toBe(true);
+    expect(recentAll.highlights[1].hasImage).toBe(false);
+    expect(recentAll.highlights[1].snippet.length).toBeLessThanOrEqual(142);
+
+    const recentZeroRes = await fetch(`${baseUrl}/api/highlights/recent?limit=0`);
+    expect(recentZeroRes.status).toBe(200);
+    const recentZero = await recentZeroRes.json();
+    expect(recentZero.highlights).toHaveLength(1);
+  });
 });

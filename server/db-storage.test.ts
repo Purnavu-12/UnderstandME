@@ -121,6 +121,22 @@ describe('server/storage + server/db', () => {
       explanations: 1,
       messages: 1,
     });
+    expect(db.listDocuments()[0]?.highlightCount).toBe(1);
+    expect(db.getDocumentById(id)?.highlightCount).toBe(1);
+
+    const recent = db.listRecentHighlights(6);
+    expect(recent).toHaveLength(1);
+    expect(recent[0]).toMatchObject({
+      id: highlight.id,
+      documentId: id,
+      documentTitle: 'Local Note',
+      documentFormat: 'md',
+      section: 0,
+      exact: 'Paragraph text',
+      snippet: 'Paragraph text',
+      hasText: true,
+      hasImage: false,
+    });
 
     const deleted = db.deleteDocument(id);
     expect(deleted?.storageKey).toBe(storageKey);
