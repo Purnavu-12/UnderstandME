@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import { ArrowLeft, BookOpen, Download, Keyboard, List, Minus, Moon, Plus, Sun } from 'lucide-react';
+import { ArrowLeft, BookOpen, Keyboard, List, Minus, Moon, Plus, Search, Sun } from 'lucide-react';
 import type { DocumentRecord, ReadingTheme } from '../../shared/types.ts';
 import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
 import { buildHeadingLineToSectionMap } from '../lib/heading-ids.ts';
@@ -19,6 +19,7 @@ import {
 } from '../lib/highlight-overlay.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
 import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ExportMenu } from './ExportMenu.tsx';
 import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
@@ -31,10 +32,13 @@ interface TextReaderProps {
   onThemeChange: (theme: ReadingTheme) => void;
   initialHighlightId?: string | null;
   onConsumeInitialHighlight?: () => void;
+  initialSection?: number | null;
+  onConsumeInitialSection?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (section: number, progressPercent?: number) => void;
   onOpenShortcuts?: () => void;
+  onOpenSearch?: () => void;
 }
 
 const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
@@ -62,10 +66,13 @@ export function TextReader({
   onThemeChange,
   initialHighlightId,
   onConsumeInitialHighlight,
+  initialSection,
+  onConsumeInitialSection,
   aiConfigured,
   onBack,
   onProgressChange,
   onOpenShortcuts,
+  onOpenSearch,
 }: TextReaderProps) {
   const articleRef = useRef<HTMLElement>(null);
   const overlayHostRef = useRef<HTMLDivElement>(null);
@@ -146,6 +153,20 @@ export function TextReader({
     }
     return undefined;
   }, [doc.id, doc.progressPercent, loading, error, content]);
+
+  // Deep-link jump to heading section (e.g. from Ctrl+K search)
+  useEffect(() => {
+    if (initialSection == null || loading || error || !content) return;
+    setActiveSection(initialSection);
+    const raf = window.requestAnimationFrame(() => {
+      const heading = window.document.getElementById(`heading-${initialSection}`);
+      if (heading) {
+        heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      onConsumeInitialSection?.();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [initialSection, loading, error, content, onConsumeInitialSection]);
 
   // Track scroll position for top reading progress hairline + debounced persistence
   useEffect(() => {
@@ -382,14 +403,19 @@ export function TextReader({
               </button>
             </div>
 
-            <a
-              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
-              aria-label="Export Markdown notes"
-              title="Export Markdown study pack"
-              className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
-            >
-              <Download className="h-4 w-4" />
-            </a>
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                aria-label="Search books and notes"
+                title="Search (Ctrl+K)"
+                className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            )}
+
+            <ExportMenu documentId={doc.id} />
 
             {onOpenShortcuts && (
               <button

@@ -12,6 +12,8 @@ import {
   createCsrfOriginGuard,
   securityHeadersMiddleware,
 } from './server/middleware.ts';
+import { createOcrRouter } from './server/ocr.ts';
+import { backfillSearchIndex, createSearchRouter } from './server/search.ts';
 import { createStorage } from './server/storage.ts';
 
 function getRuntimeDir(): string {
@@ -72,7 +74,7 @@ async function startServer() {
 
   app.use(securityHeadersMiddleware);
   app.use('/api', createCsrfOriginGuard(process.env.ALLOWED_ORIGINS));
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '6mb' }));
   app.use(express.urlencoded({ limit: '1mb', extended: true }));
   app.use((req, _res, next) => {
     if (req.body && typeof req.body === 'object') {
@@ -96,6 +98,8 @@ async function startServer() {
   });
 
   app.use('/api/documents', createDocumentsRouter(db, storage));
+  app.use('/api/documents', createOcrRouter({ db }));
+  app.use('/api/search', createSearchRouter(db));
   app.use('/api/explain', explainRouter);
   app.use('/api/assets', assetsRouter);
   app.use('/api/highlights', highlightsRouter);
@@ -137,6 +141,15 @@ async function startServer() {
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on http://${HOST}:${PORT}`);
+    void backfillSearchIndex({ db, storage }).then((stats) => {
+      if (stats.indexedDocs > 0 || stats.indexedAnnotations > 0) {
+        console.log(
+          `Search index backfill complete (${stats.indexedDocs} docs, ${stats.indexedAnnotations} annotations).`,
+        );
+      }
+    }).catch((err) => {
+      console.error('Search index backfill error:', err);
+    });
   });
 
   const shutdown = () => {

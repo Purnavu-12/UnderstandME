@@ -178,7 +178,7 @@ describe('server/storage + server/db', () => {
 
   it('tracks PRAGMA user_version and migrates legacy databases idempotently to SCHEMA_VERSION', () => {
     expect(db.getSchemaVersion()).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(2);
+    expect(SCHEMA_VERSION).toBe(3);
 
     const legacyPath = path.join(tempDir, 'legacy.sqlite');
     const legacy = new DatabaseSync(legacyPath);

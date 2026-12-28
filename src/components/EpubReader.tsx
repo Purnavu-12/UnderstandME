@@ -5,12 +5,12 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  Download,
   Keyboard,
   List,
   Minus,
   Moon,
   Plus,
+  Search,
   Sun,
 } from 'lucide-react';
 import type {
@@ -22,6 +22,7 @@ import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
 import { computeHighlightOverlays } from '../lib/highlight-overlay.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
 import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ExportMenu } from './ExportMenu.tsx';
 import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
@@ -31,10 +32,13 @@ interface EpubReaderProps {
   onThemeChange: (theme: ReadingTheme) => void;
   initialHighlightId?: string | null;
   onConsumeInitialHighlight?: () => void;
+  initialSection?: number | null;
+  onConsumeInitialSection?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (sectionIndex: number) => void;
   onOpenShortcuts?: () => void;
+  onOpenSearch?: () => void;
 }
 
 const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
@@ -169,10 +173,13 @@ export function EpubReader({
   onThemeChange,
   initialHighlightId,
   onConsumeInitialHighlight,
+  initialSection,
+  onConsumeInitialSection,
   aiConfigured,
   onBack,
   onProgressChange,
   onOpenShortcuts,
+  onOpenSearch,
 }: EpubReaderProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateViewElement | null>(null);
@@ -182,6 +189,8 @@ export function EpubReader({
   const activeDocRef = useRef<Document | null>(null);
   const onOpenShortcutsRef = useRef(onOpenShortcuts);
   onOpenShortcutsRef.current = onOpenShortcuts;
+  const onOpenSearchRef = useRef(onOpenSearch);
+  onOpenSearchRef.current = onOpenSearch;
   const sectionCount = doc.pageCount ?? Math.max(1, doc.toc.length);
 
   const [fontSize, setFontSize] = useState<number>(loadFontSize);
@@ -393,6 +402,11 @@ export function EpubReader({
           };
 
           const handleChapterKeyDown = (e: KeyboardEvent) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+              e.preventDefault();
+              onOpenSearchRef.current?.();
+              return;
+            }
             const target = e.target as HTMLElement | null;
             if (
               target &&
@@ -532,6 +546,13 @@ export function EpubReader({
     };
   }, [doc.id]);
 
+  // Deep-link jump to requested EPUB spine chapter (e.g. from Ctrl+K search)
+  useEffect(() => {
+    if (initialSection == null || loading) return;
+    goToSection(initialSection);
+    onConsumeInitialSection?.();
+  }, [initialSection, loading, goToSection, onConsumeInitialSection]);
+
   // Keyboard navigation Left/Right
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -664,14 +685,19 @@ export function EpubReader({
               </button>
             </div>
 
-            <a
-              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
-              aria-label="Export Markdown notes"
-              title="Export Markdown study pack"
-              className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
-            >
-              <Download className="h-4 w-4" />
-            </a>
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                aria-label="Search books and notes"
+                title="Search (Ctrl+K)"
+                className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            )}
+
+            <ExportMenu documentId={doc.id} />
 
             {onOpenShortcuts && (
               <button

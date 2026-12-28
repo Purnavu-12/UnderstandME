@@ -16,15 +16,18 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Download,
   Keyboard,
   List,
+  Loader2,
   Moon,
+  ScanText,
+  Search,
   Sun,
 } from 'lucide-react';
 import {
   CONTEXT_WINDOW_CHARS,
   type DocumentRecord,
+  type OcrPageResponse,
   type ReadingTheme,
   type SelectionEvent,
 } from '../../shared/types.ts';
@@ -36,6 +39,7 @@ import {
 import { pdfjsLib } from '../lib/pdf-worker.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
 import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ExportMenu } from './ExportMenu.tsx';
 import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
@@ -45,10 +49,13 @@ interface PdfReaderProps {
   onThemeChange: (theme: ReadingTheme) => void;
   initialHighlightId?: string | null;
   onConsumeInitialHighlight?: () => void;
+  initialSection?: number | null;
+  onConsumeInitialSection?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (pageNumber: number) => void;
   onOpenShortcuts?: () => void;
+  onOpenSearch?: () => void;
 }
 
 type ZoomMode = 'fit' | 0.75 | 1 | 1.25 | 1.5 | 2;
@@ -99,15 +106,19 @@ export function PdfReader({
   onThemeChange,
   initialHighlightId,
   onConsumeInitialHighlight,
+  initialSection,
+  onConsumeInitialSection,
   aiConfigured,
   onBack,
   onProgressChange,
   onOpenShortcuts,
+  onOpenSearch,
 }: PdfReaderProps) {
   const viewportHostRef = useRef<HTMLDivElement>(null);
   const pageStageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const ocrTextRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
   const renderTaskRef = useRef<RenderTask | null>(null);
@@ -133,6 +144,11 @@ export function PdfReader({
   const [pageRenderVersion, setPageRenderVersion] = useState(0);
   const [hostWidth, setHostWidth] = useState(0);
   const [overlays, setOverlays] = useState<HighlightOverlayItem[]>([]);
+  const [ocrTextByPage, setOcrTextByPage] = useState<Record<number, string>>({});
+  const [ocrOpenByPage, setOcrOpenByPage] = useState<Record<number, boolean>>({});
+  const [ocrLoadingPage, setOcrLoadingPage] = useState<number | null>(null);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [currentPageCharCount, setCurrentPageCharCount] = useState<number | null>(null);
 
   const effectiveFitWidth = zoom === 'fit' ? hostWidth : 0;
 
@@ -205,7 +221,89 @@ export function PdfReader({
 
   useEffect(() => {
     setPageInput(String(pageNumber));
+    setOcrError(null);
   }, [pageNumber]);
+
+  // Deep-link jump to requested PDF page (e.g. from Ctrl+K search)
+  useEffect(() => {
+    if (initialSection == null || pdfLoading) return;
+    if (initialSection >= 1 && initialSection <= numPages) {
+      goToPage(initialSection);
+    }
+    onConsumeInitialSection?.();
+  }, [initialSection, pdfLoading, numPages, goToPage, onConsumeInitialSection]);
+
+  // Load cached OCR text for low-text/scanned pages
+  useEffect(() => {
+    if (pdfLoading) return;
+    const isLowText = doc.needsOcr || (currentPageCharCount !== null && currentPageCharCount < 25);
+    if (!isLowText) return;
+    if (Object.prototype.hasOwnProperty.call(ocrTextByPage, pageNumber)) return;
+
+    const controller = new AbortController();
+    fetch(`/api/documents/${encodeURIComponent(doc.id)}/pages/${pageNumber}/ocr`, {
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as OcrPageResponse;
+        if (data.cached && data.text) {
+          setOcrTextByPage((prev) => ({ ...prev, [pageNumber]: data.text! }));
+        }
+      })
+      .catch(() => {
+        // ignore transient fetch errors
+      });
+    return () => controller.abort();
+  }, [doc.id, doc.needsOcr, pageNumber, pdfLoading, currentPageCharCount, ocrTextByPage]);
+
+  const handleRunOcr = useCallback(async () => {
+    const sourceCanvas = canvasRef.current;
+    if (!sourceCanvas || sourceCanvas.width === 0 || sourceCanvas.height === 0) return;
+
+    setOcrLoadingPage(pageNumber);
+    setOcrError(null);
+
+    try {
+      const MAX_OCR_WIDTH = 1400;
+      const scale = sourceCanvas.width > MAX_OCR_WIDTH ? MAX_OCR_WIDTH / sourceCanvas.width : 1;
+      const targetWidth = Math.max(1, Math.round(sourceCanvas.width * scale));
+      const targetHeight = Math.max(1, Math.round(sourceCanvas.height * scale));
+
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = targetWidth;
+      exportCanvas.height = targetHeight;
+      const ctx = exportCanvas.getContext('2d');
+      if (!ctx) throw new Error('Unable to prepare image canvas for OCR.');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.drawImage(sourceCanvas, 0, 0, targetWidth, targetHeight);
+
+      const dataUrl = exportCanvas.toDataURL('image/png');
+      const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+
+      const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/pages/${pageNumber}/ocr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType: 'image/png',
+        }),
+      });
+
+      const payload = (await res.json()) as { text?: string; error?: string };
+      if (!res.ok || !payload.text) {
+        throw new Error(payload.error || `OCR failed (HTTP ${res.status})`);
+      }
+
+      setOcrTextByPage((prev) => ({ ...prev, [pageNumber]: payload.text! }));
+      setOcrOpenByPage((prev) => ({ ...prev, [pageNumber]: true }));
+    } catch (err) {
+      setOcrError(err instanceof Error ? err.message : 'Failed to run OCR on this page.');
+    } finally {
+      setOcrLoadingPage(null);
+    }
+  }, [doc.id, pageNumber]);
 
   useEffect(() => {
     if (!zoomMenuOpen) return;
@@ -240,6 +338,10 @@ export function PdfReader({
   useEffect(() => {
     setPdfLoading(true);
     setPdfError(null);
+    setOcrTextByPage({});
+    setOcrOpenByPage({});
+    setOcrError(null);
+    setCurrentPageCharCount(null);
     pageTextCacheRef.current.clear();
 
     const initialPage = doc.progressSection >= 1 ? doc.progressSection : 1;
@@ -377,6 +479,7 @@ export function PdfReader({
         page.cleanup();
 
         if (!cancelled) {
+          setCurrentPageCharCount(pagePlain.replace(/\s+/g, '').length);
           setPageRenderVersion((v) => v + 1);
         }
       } catch (err) {
@@ -447,6 +550,16 @@ export function PdfReader({
     if (!textLayerRef.current) return;
     const extracted = extractSelectionEvent(
       textLayerRef.current,
+      window.getSelection(),
+      pageNumber,
+    );
+    companion.setPopoverSelection(extracted);
+  }, [pageNumber, companion]);
+
+  const handleOcrSelectionComplete = useCallback(() => {
+    if (!ocrTextRef.current) return;
+    const extracted = extractSelectionEvent(
+      ocrTextRef.current,
       window.getSelection(),
       pageNumber,
     );
@@ -615,14 +728,19 @@ export function PdfReader({
               )}
             </div>
 
-            <a
-              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
-              aria-label="Export Markdown notes"
-              title="Export Markdown study pack"
-              className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
-            >
-              <Download className="h-4 w-4" />
-            </a>
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                aria-label="Search books and notes"
+                title="Search (Ctrl+K)"
+                className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            )}
+
+            <ExportMenu documentId={doc.id} />
 
             {onOpenShortcuts && (
               <button
@@ -749,17 +867,66 @@ export function PdfReader({
         )}
 
         <main ref={viewportHostRef} className="min-w-0 flex-1 overflow-x-auto px-3 py-6 sm:px-6 sm:py-8">
-          {doc.needsOcr && (
-            <div
-              role="status"
-              className="mx-auto mb-5 flex max-w-2xl items-start gap-2.5 rounded-xl border border-amber-300/70 bg-amber-50/90 px-4 py-3 text-xs text-amber-950"
-            >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-              <p>
-                This PDF looks scanned or image-only. Text selection is limited until OCR is added in Phase 2.
-              </p>
-            </div>
-          )}
+          {(doc.needsOcr || (currentPageCharCount !== null && currentPageCharCount < 25)) && !pdfLoading && !pdfError && (() => {
+            const cachedOcr = ocrTextByPage[pageNumber];
+            const isOcrOpen = Boolean(ocrOpenByPage[pageNumber]);
+            const isRunning = ocrLoadingPage === pageNumber;
+            return (
+              <div
+                role="status"
+                className="mx-auto mb-5 max-w-2xl rounded-xl border border-amber-300/70 bg-amber-50/90 px-4 py-3 text-xs text-amber-950 dark:border-amber-700/50 dark:bg-amber-950/35 dark:text-amber-100"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                    <p className="leading-relaxed">
+                      {cachedOcr
+                        ? `OCR text is cached and searchable for page ${pageNumber}.`
+                        : 'This page appears scanned or has minimal selectable text.'}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {cachedOcr ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOcrOpenByPage((prev) => ({ ...prev, [pageNumber]: !prev[pageNumber] }))
+                        }
+                        className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-amber-400/80 bg-white/80 px-2.5 text-[11px] font-semibold text-amber-950 hover:bg-white dark:bg-amber-900/50 dark:text-amber-100"
+                      >
+                        <ScanText className="h-3.5 w-3.5" />
+                        <span>{isOcrOpen ? 'Hide OCR text' : 'Show OCR text'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isRunning || !aiConfigured}
+                        title={
+                          !aiConfigured
+                            ? 'Add GEMINI_API_KEY in .env.local to enable OCR'
+                            : 'Transcribe this page with Gemini'
+                        }
+                        onClick={() => void handleRunOcr()}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[#1C1B18] px-3 text-[11px] font-semibold text-[#F7F3EA] hover:opacity-90 disabled:opacity-50"
+                      >
+                        {isRunning ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <ScanText className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isRunning ? 'Transcribing…' : 'OCR this page'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {ocrError && (
+                  <p className="mt-2 rounded-md bg-red-100/80 px-2.5 py-1.5 text-[11px] text-red-900 dark:bg-red-950/60 dark:text-red-200">
+                    {ocrError}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {pdfLoading ? (
             <div className="reader-muted py-16 text-center text-sm">Loading PDF…</div>
@@ -805,6 +972,34 @@ export function PdfReader({
                 />
               </div>
             </div>
+          )}
+
+          {!pdfLoading && !pdfError && ocrTextByPage[pageNumber] && ocrOpenByPage[pageNumber] && (
+            <section
+              aria-label={`OCR text for page ${pageNumber}`}
+              className="editorial-card mx-auto mt-6 max-w-2xl rounded-xl bg-[var(--reader-surface)] p-5 sm:p-6"
+            >
+              <div className="mb-3 flex items-center justify-between gap-2 border-b border-[var(--reader-border)]/70 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <ScanText className="h-3.5 w-3.5 text-[var(--reader-muted)]" />
+                  <h2 className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--reader-muted)]">
+                    OCR Text · Page {pageNumber}
+                  </h2>
+                </div>
+                <span className="text-[10.5px] text-[var(--reader-muted)]">
+                  Select any passage to explain
+                </span>
+              </div>
+              <div
+                ref={ocrTextRef}
+                onMouseUp={handleOcrSelectionComplete}
+                onTouchEnd={handleOcrSelectionComplete}
+                onKeyUp={handleOcrSelectionComplete}
+                className="whitespace-pre-wrap font-serif text-[16px] leading-[1.7] text-[var(--reader-ink)] selection:bg-[var(--brand-accent)]/60"
+              >
+                {ocrTextByPage[pageNumber]}
+              </div>
+            </section>
           )}
 
           {!pdfLoading && !pdfError && pageHighlights.length > 0 && (

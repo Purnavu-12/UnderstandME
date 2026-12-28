@@ -1,53 +1,57 @@
 # UnderstandME — Handoff
 
 ## Active Milestone
-- **Milestone**: Wave 1 (`v0.1.1`) — Hardening, Continuity, Reader Stability & Library Polish
-- **Status**: **COMPLETE** (branch `fix/v0.1.1-hardening-and-continuity`; NOT pushed; Wave 2 / `FTS5` search NOT started)
-- **Base HEAD**: `77c06c9` (`main`, merging `bef1929` `chore/open-source-release`)
-- **Branch**: `fix/v0.1.1-hardening-and-continuity`
+- **Milestone**: Wave 2 (`v0.2.0`) — FTS5 Search (`Ctrl+K`), Portable `.zip` Study Pack, and On-Demand Scanned PDF OCR
+- **Status**: **COMPLETE** (branch `feat/v0.2.0-search-zip-and-ocr`; NOT pushed; Wave 3 / M5 Track A video NOT started)
+- **Base HEAD**: `9a8fcf2` (branch `fix/v0.1.1-hardening-and-continuity`)
+- **Branch**: `feat/v0.2.0-search-zip-and-ocr`
+- **Zero new dependencies added**: reused built-in `node:sqlite` (`fts5`), `@zip.js/zip.js`, and `gemini-3.5-flash-lite`.
 
-## Wave 1 (`v0.1.1`) Changes Completed
-1. **`last_opened_at` & progress continuity (`shared/types.ts`, `server/db.ts`, `server/documents.ts`, `src/App.tsx`, `src/components/TextReader.tsx`, `src/lib/book-cover.ts`)**:
-   - Added `db.touchDocumentOpened(id)` and invoked it in `GET /api/documents/:id` (opt-out with `?touch=0`).
-   - Updated `handleProgressChange` in `src/App.tsx` to update the `documents` summary list in place rather than replacing `activeDoc`, preventing reader UI state (e.g. closed TOC) from resetting mid-read.
-   - Added `progress_percent REAL NOT NULL DEFAULT 0` via idempotent migration and `progressPercent` on `DocumentSummary`.
-   - Added debounced scroll progress saving in `TextReader.tsx` (with flush on Back and initial scroll restore) and updated `computeReadingProgress` to show real percentage completion bars for TXT/MD.
-   - Scoped `showToc`/`showSidebar` resets to `[doc.id]` in `TextReader.tsx` and `PdfReader.tsx`.
-2. **Hardening & schema versioning (`server/db.ts`, `server/middleware.ts`, `server.ts`)**:
-   - Added `PRAGMA user_version` tracking (`SCHEMA_VERSION = 2`) with idempotent column migrations (`needs_ocr`, `progress_percent`) and `getSchemaVersion()`.
-   - Added `securityHeadersMiddleware` (`X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`).
-   - Added `createCsrfOriginGuard` for mutating `/api/*` requests (`POST`, `PATCH`, `PUT`, `DELETE`): enforces matching `Origin` hostname vs `Host` hostname (unless in `ALLOWED_ORIGINS`) and rejects unexpected `Sec-Fetch-Site: cross-site`, while allowing same-origin and no-`Origin` CLI/curl requests.
-   - Added `apiErrorHandler` at the end of `/api` returning clean JSON (`400` for malformed JSON `SyntaxError`, `413` for payload too large, `500` otherwise, zero HTML leak).
-3. **Reader stability & instant local caching (`src/components/ErrorBoundary.tsx`, `src/components/EpubReader.tsx`, `src/components/TextReader.tsx`, `src/hooks/usePassageCompanion.ts`)**:
-   - Wrapped readers inside `ErrorBoundary` in `App.tsx` with `Back to library` and `Reload` recovery actions.
-   - Upgraded `EpubReader.tsx` to track `ResizeObserver` and listener cleanups in maps by section index, listen for `unload`, prune detached frames (`frameElement.isConnected === false`), and remove `foliate-view` listeners on unmount.
-   - Skipped highlight-overlay click interception when `event.target` is inside interactive elements (`a`, `button`, `input`, `summary`, `select`, `textarea`, `[role="button"]`).
-   - Added `findCachedExplanation` in `usePassageCompanion.ts` to reuse already-loaded `level` and `style` variants immediately (`0ms`) before issuing `/api/explain/text` or `/api/explain/image`.
-4. **Library polish & discoverability (`server/documents.ts`, `src/components/LibraryView.tsx`, `src/components/ShortcutsModal.tsx`)**:
-   - Added Zod-validated `PATCH /api/documents/:id` (`{ title?, author? }`) backed by `db.updateDocumentMetadata` with inline rename/edit forms on Continue Reading and shelf cards.
-   - Added filter chips (`All`, `In progress`, `Unread`, `PDF`, `EPUB`, `TXT / MD`, `With notes`) and sort selector (`Recent`, `Title`, `Most notes`) above Your Shelf.
-   - Added `ShortcutsModal` (`?` key + header button in Library and all 3 readers, plus iframe `?` forwarding in `EpubReader.tsx`) listing `E`, `V`, `Esc`, `←/→`, and `?`.
+## Wave 2 (`v0.2.0`) Changes Completed
+1. **Schema migration (`PRAGMA user_version = 3`) & FTS5 sync (`shared/types.ts`, `server/db.ts`)**:
+   - Verified built-in `node:sqlite` on Node `v24.12.0` supports `fts5` with `porter unicode61`.
+   - Added `document_pages` (`document_id, section, text_content, source` PK `(document_id, section)`) and `search_index` FTS5 virtual table (`kind`, `document_id`, `highlight_id`, `section`, `title`, `content`).
+   - Kept `search_index` synchronized on document upload, rename, delete, highlight/explanation/Q&A insert & delete, and OCR upsert.
+   - Added `buildSafeFtsQuery()` (handles `C++`, `foo-bar`, unmatched quotes, reserved operators `OR`/`AND`/`NOT`/`NEAR`) and `parseSnippetParts()` for safe structured React highlighting without `dangerouslySetInnerHTML`.
+2. **Text extraction, backfill & Search API (`server/search.ts`, `server/pdf.ts`, `server/epub.ts`, `server/documents.ts`, `server.ts`)**:
+   - Extracted plain text on upload across TXT, MD (split by heading sections aligned with TOC), PDF (all pages during `inspectPdfBuffer`), and EPUB (stripped spine XHTML chapters during `inspectEpubBuffer`).
+   - Added non-blocking idempotent `backfillSearchIndex()` at startup (skips missing/corrupt files safely).
+   - Added `GET /api/search?q=<query>&documentId=<optionalUuid>&limit=20` with `bm25` ranking and safe `snippetParts`.
+3. **Portable `.zip` Study Pack export (`server/export.ts`, `server/documents.ts`, `src/components/ExportMenu.tsx`)**:
+   - Added optional `assetPathMap` rewriting to `formatStudyPackMarkdown()` so `.md` keeps `/api/assets/<id>` and `.zip` rewrites to `./assets/<id>.<ext>`.
+   - Added `GET /api/documents/:id/export.zip` via `@zip.js/zip.js` (`ZipWriter`, `Uint8ArrayWriter`, `Uint8ArrayReader`) bundling `notes.md` and referenced image assets.
+   - Added `ExportMenu` dropdown in `TextReader`, `PdfReader`, and `EpubReader` offering **Markdown (.md)** and **Portable ZIP (.zip)**.
+4. **On-demand scanned PDF OCR (`server/ocr.ts`, `src/components/PdfReader.tsx`)**:
+   - Added `GET` / `POST /api/documents/:id/pages/:page/ocr` with Zod validation, Base64 decoding, `4 MB` cap, PNG/JPEG magic-byte check, rate limiting, SQLite cache lookup, `gemini-3.5-flash-lite` verbatim transcription, and immediate FTS5 indexing.
+   - Bumped `express.json({ limit: '6mb' })` in `server.ts` to accommodate Base64-encoded 4 MB page images.
+   - Added **OCR this page** / **Show OCR text** banner controls and a selectable **OCR Text** pane in `PdfReader.tsx` wired to `extractSelectionEvent` for highlights, Explain, Visualize, and Q&A.
+5. **Global Command Palette & Deep Linking (`src/components/SearchPalette.tsx`, `src/App.tsx`, `src/components/ShortcutsModal.tsx`, `src/components/LibraryView.tsx`, `src/components/EpubReader.tsx`, `src/components/TextReader.tsx`)**:
+   - Added `SearchPalette` triggered by `Ctrl+K` / `⌘K` everywhere (including forwarded from `EpubReader` iframe) and header Search buttons.
+   - Scope toggle (**This book** / **All books**), `180ms` debounced search, keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), distinct icons (**Book text**, **Highlight**, **Explanation**, **Q&A**).
+   - Extended URL hash parsing to `#doc=<uuid>&section=<n>&highlight=<uuid>` so search hits jump straight to the matching PDF page, EPUB chapter, or MD heading.
+   - Updated `ShortcutsModal` with `Ctrl+K` / `⌘K` (`Search books & notes`).
 
-## Verification Matrix (Wave 1)
+## Verification Matrix (Wave 2)
 | Check | Result | Notes |
 | --- | --- | --- |
+| Node 24 built-in `fts5` check | **PASS** | `porter unicode61` verified on Node `v24.12.0` |
 | `npm run lint` (`tsc --noEmit`) | **PASS** | 0 errors |
-| `npm test` (`vitest run`) | **PASS** | 13/13 files, 46/46 tests (incl. `server/middleware.test.ts`, `PRAGMA user_version` migration, `touchDocumentOpened`, `PATCH /api/documents/:id`, `progressPercent`, `findCachedExplanation`) |
-| `npm run build` (`vite build` + `esbuild`) | **PASS** | Clean build; 1 benign `import.meta` CJS warning |
-| Live security headers (`GET /api/health`) | **PASS** | `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` |
-| Live bad JSON `POST /api/explain/text` | **PASS** | HTTP `400` `{"error":"Malformed JSON request body."}` (no HTML leak) |
-| Live cross-origin `POST /api/documents/upload` | **PASS** | HTTP `403` `{"error":"Cross-origin request blocked."}` |
-| Live SQLite `PRAGMA user_version` | **PASS** | `2` in isolated scratch DB |
-| Live browser: `.txt` scroll & Continue Reading `%` | **PASS** | Scrolled ~50%, returned to Library -> `long systems essay` in Continue Reading at `49% read` / `49%` |
-| Live browser: inline rename & reload persistence | **PASS** | Renamed `Feedback Notes` -> `Feedback Notes (Revised)` with author `Ada Lovelace`; persisted after reload |
-| Live browser: filter chips & Reset filters | **PASS** | `PDF` chip showed empty match state + `Reset filters` restored both docs |
-| Live browser: TOC continuity across progress update | **PASS** | Closed TOC in `Feedback Notes (Revised)` (>=1024px CSS width), triggered `PATCH /progress` (HTTP 200) -> TOC stayed closed (`countAfterProgress: 0`, `aria-pressed="false"`) |
-| Live browser: `?` Shortcuts Modal & `Esc` | **PASS** | Opened `Keyboard shortcuts` dialog showing `E`, `V`, `Esc`, `←/→`, `?`; dismissed cleanly with `Escape` |
+| `npm test` (`vitest run`) | **PASS** | 15/15 files, 53/53 tests (incl. `server/search.test.ts`, `server/export.test.ts` ZIP, `server/ocr.test.ts`, `SCHEMA_VERSION = 3`) |
+| `npm run build` (`vite build` + `esbuild`) | **PASS** | Clean build (1 benign `import.meta` CJS warning) |
+| Live API search: `"resonance"` (PDF p. 2) | **PASS** | Matched `Wave Dynamics Primer` `section: 2` with structured `snippetParts` |
+| Live API search: `"kalman"` (Q&A message) | **PASS** | Matched both `Estimation Notes` Q&A turns (`kind: 'message'`, `highlightId`) |
+| Live `.zip` study pack inspection | **PASS** | `HTTP 200`, `application/zip`, contains `notes.md` (`./assets/<id>.png`) + exact bundled PNG asset |
+| Live browser: `Ctrl+K` + deep-link to PDF p. 2 | **PASS** | Opened `Wave Dynamics Primer` directly on page 2 (`Chapter Two: Resonance`) |
+| Live browser: Export menu (`.md` & `.zip`) | **PASS** | Both options shown and dismissed cleanly with `Escape` |
+| Live browser: In-reader scope & Q&A deep-link | **PASS** | Defaulted to `This book`, switched to `All books`, clicked `kalman` -> opened `Estimation Notes` + drawer (note: drawer defaults to `Text` tab; `Q&A 2` tab has the Kalman Q&A) |
+| Live browser: Real Gemini OCR on scanned PDF | **PASS** | `POST .../pages/1/ocr` returned `HTTP 200 {"page":1,"text":"[no legible text]","cached":false}`; reload showed cached `Show OCR text` button immediately |
+| Live browser: Mobile `SearchPalette` (`390×844`) | **PASS** | Clean layout, zero horizontal overflow |
 | Live browser: console errors | **PASS** | `0` console errors across entire session |
-| Cleanup | **PASS** | Isolated scratch `verify-data-w1` removed; port `3011` server stopped; pre-existing user `data/` untouched |
+| Cleanup | **PASS** | Isolated scratch `verify-data-w2` deleted; port `3012` stopped; pre-existing `data/` untouched |
 
-## Open Non-Blockers & Wave 2 Readiness
+## Open Non-Blockers & Wave 3 Readiness
+- Minor UX polish candidate: deep-linking directly from a `kind: 'message'` (Q&A) search result could auto-focus the `Q&A` tab inside `ExplanationDrawer` (currently opens on `Text` tab with `Q&A 2` badge visible).
 - `esbuild` logs 1 benign CJS warning for the unused ESM `import.meta` branch in `getRuntimeDir()`.
 - Node `v24.12.0` prints `ExperimentalWarning: SQLite is an experimental feature` on stderr when importing `node:sqlite`.
-- Active `.env.local` Gemini API key remains on Free Tier (`limit: 0` on `gemini-3.1-flash-lite-image`).
-- **Ready for Wave 2**: SQLite schema is cleanly versioned at `PRAGMA user_version = 2`, ready for future `FTS5` search and `video_jobs` migrations. Not pushed and Wave 2 not started.
+- Active `.env.local` Gemini API key remains on Free Tier (`limit: 0` on `gemini-3.1-flash-lite-image`; `gemini-3.5-flash-lite` multimodal OCR works live on Free Tier!).
+- **Ready for Wave 3**: M5 Track A (local animated visual explainer / video) not started and branch not pushed.

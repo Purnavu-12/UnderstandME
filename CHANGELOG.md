@@ -4,6 +4,31 @@ All notable changes to **UnderstandME** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-28
+
+Wave 2 adds whole-book & notes FTS5 search (`Ctrl+K` / `⌘K`), portable `.zip` study-pack export, and on-demand scanned PDF OCR powered by `gemini-3.5-flash-lite` — with zero new heavyweight dependencies.
+
+### Added
+- **SQLite FTS5 schema & sync (`server/db.ts`, `shared/types.ts`)**:
+  - Bumped `SCHEMA_VERSION` to `3` (`PRAGMA user_version = 3`).
+  - Added `document_pages` (`source`: `'text' | 'pdf' | 'epub' | 'ocr'`) and FTS5 virtual table `search_index` (`tokenize='porter unicode61'`).
+  - Kept `search_index` synced across document upload, rename, delete, highlight/explanation/Q&A insert & delete, and OCR saves.
+  - Added `buildSafeFtsQuery()` (neutralizing FTS5 operators like `C++`, `foo-bar`, unmatched quotes, and reserved words `OR`/`AND`/`NOT`/`NEAR`) and `parseSnippetParts()` for safe structured snippet rendering.
+- **Extraction, backfill & Search API (`server/search.ts`, `server/pdf.ts`, `server/epub.ts`, `server/documents.ts`, `server.ts`)**:
+  - Extracts plain text on upload for all 4 formats (TXT, MD split by heading section matching TOC numbering, PDF per-page, EPUB per spine chapter).
+  - Added idempotent startup `backfillSearchIndex()` (non-blocking, safely skips missing/corrupt files).
+  - Added `GET /api/search?q=<query>&documentId=<optionalUuid>&limit=20` ranked via `bm25(search_index)` with safe structured `snippetParts` (no HTML injection).
+- **Portable `.zip` Study Pack export (`server/export.ts`, `server/documents.ts`, `src/components/ExportMenu.tsx`)**:
+  - Extended `formatStudyPackMarkdown` with optional `assetPathMap` rewriting `/api/assets/<id>` to relative `./assets/<id>.<ext>` paths.
+  - Added `GET /api/documents/:id/export.zip` via existing `@zip.js/zip.js` bundling `notes.md` and referenced image assets offline.
+  - Added compact `ExportMenu` dropdown in TXT/MD, PDF, and EPUB headers offering **Markdown (.md)** and **Portable ZIP (.zip)**.
+- **On-demand scanned PDF OCR (`server/ocr.ts`, `src/components/PdfReader.tsx`)**:
+  - Added `GET` / `POST /api/documents/:id/pages/:page/ocr` with Zod validation, Base64 decoding, `4 MB` cap, PNG/JPEG magic-byte checks, rate limiting, SQLite cache check, and `gemini-3.5-flash-lite` verbatim transcription indexed straight into FTS5.
+  - Added **OCR this page** / **Show OCR text** banner controls and a selectable **OCR Text** pane in `PdfReader.tsx` supporting highlights, Explain, Visualize, and Q&A.
+- **Global Command Palette (`src/components/SearchPalette.tsx`, `src/App.tsx`, `src/components/ShortcutsModal.tsx`, `src/components/LibraryView.tsx`)**:
+  - Added `Ctrl+K` / `⌘K` search palette (also forwarded from `EpubReader` chapter iframes) with **This book** / **All books** scope toggle, `180ms` debounce, keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), and safe `<mark>` highlighting.
+  - Extended hash deep-linking to `#doc=<uuid>&section=<n>&highlight=<uuid>` and added `Ctrl+K` / `⌘K` to `ShortcutsModal`.
+
 ## [0.1.1] - 2026-12-28
 
 Wave 1 hardening, reading continuity, stability fixes, and Library discoverability polish.

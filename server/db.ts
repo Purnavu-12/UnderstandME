@@ -4,6 +4,7 @@ import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   DocumentFormat,
+  DocumentPageSource,
   DocumentRecord,
   DocumentSummary,
   ExplanationMessage,
@@ -12,11 +13,95 @@ import type {
   HighlightRecord,
   HighlightWithExplanations,
   RecentHighlightSummary,
+  SearchResultItem,
+  SearchResultKind,
+  SearchSnippetPart,
   TextLocator,
   TocEntry,
 } from '../shared/types.ts';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+
+const SNIPPET_START = '\u0001';
+const SNIPPET_END = '\u0002';
+const FTS_RESERVED_WORDS = new Set(['or', 'and', 'not', 'near']);
+
+export function buildSafeFtsQuery(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[^\p{L}\p{N}_]+/gu, ' ').trim();
+  if (!cleaned) return null;
+
+  const tokens = cleaned
+    .split(/\s+/)
+    .filter((token) => token.length > 0 && !FTS_RESERVED_WORDS.has(token.toLowerCase()))
+    .slice(0, 10);
+
+  if (tokens.length === 0) return null;
+  return tokens.map((token) => `"${token}"*`).join(' ');
+}
+
+export function parseSnippetParts(rawSnippet: string): SearchSnippetPart[] {
+  const parts: SearchSnippetPart[] = [];
+  if (!rawSnippet) return parts;
+
+  let cursor = 0;
+  while (cursor < rawSnippet.length) {
+    const startIdx = rawSnippet.indexOf(SNIPPET_START, cursor);
+    if (startIdx === -1) {
+      const tail = rawSnippet.slice(cursor).replace(/[\u0001\u0002]/g, '');
+      if (tail) parts.push({ text: tail, match: false });
+      break;
+    }
+    if (startIdx > cursor) {
+      parts.push({ text: rawSnippet.slice(cursor, startIdx), match: false });
+    }
+    const endIdx = rawSnippet.indexOf(SNIPPET_END, startIdx + 1);
+    if (endIdx === -1) {
+      const rest = rawSnippet.slice(startIdx + 1).replace(/[\u0001\u0002]/g, '');
+      if (rest) parts.push({ text: rest, match: true });
+      break;
+    }
+    const matchText = rawSnippet.slice(startIdx + 1, endIdx);
+    if (matchText) parts.push({ text: matchText, match: true });
+    cursor = endIdx + 1;
+  }
+
+  return parts;
+}
+
+export interface DocumentPageRecord {
+  documentId: string;
+  section: number;
+  textContent: string;
+  source: DocumentPageSource;
+  updatedAt: string;
+}
+
+export interface UpsertDocumentPageInput {
+  documentId: string;
+  section: number;
+  textContent: string;
+  source: DocumentPageSource;
+}
+
+interface DocumentPageRow {
+  document_id: string;
+  section: number;
+  text_content: string;
+  source: string;
+  updated_at: string;
+}
+
+interface SearchRow {
+  kind: string;
+  document_id: string;
+  document_title: string;
+  document_format: string;
+  highlight_id: string;
+  section: number;
+  snippet_text: string;
+  score: number;
+}
 
 interface DocumentRow {
   id: string;
@@ -171,6 +256,22 @@ export interface DatabaseService {
     explanations: number;
     messages: number;
   };
+  getDocumentPage(
+    documentId: string,
+    section: number,
+    source?: DocumentPageSource,
+  ): DocumentPageRecord | null;
+  countDocumentPages(documentId: string): number;
+  upsertDocumentPage(input: UpsertDocumentPageInput): DocumentPageRecord;
+  upsertDocumentPages(
+    documentId: string,
+    pages: Array<{ section: number; textContent: string; source: DocumentPageSource }>,
+  ): void;
+  search(
+    query: string,
+    options?: { documentId?: string; limit?: number },
+  ): SearchResultItem[];
+  syncMissingAnnotationsToSearchIndex(): number;
   close(): void;
 }
 
@@ -341,6 +442,26 @@ export function createDatabase(dbPath: string): DatabaseService {
       content_md TEXT NOT NULL,
       created_at TEXT NOT NULL,
       FOREIGN KEY (highlight_id) REFERENCES highlights(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS document_pages (
+      document_id TEXT NOT NULL,
+      section INTEGER NOT NULL,
+      text_content TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('text', 'pdf', 'epub', 'ocr')),
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (document_id, section),
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+      kind UNINDEXED,
+      document_id UNINDEXED,
+      highlight_id UNINDEXED,
+      section UNINDEXED,
+      title,
+      content,
+      tokenize='porter unicode61'
     );
   `);
 
@@ -556,6 +677,142 @@ export function createDatabase(dbPath: string): DatabaseService {
     WHERE h.document_id = ?
   `);
 
+  const stmtGetDocPage = db.prepare(`
+    SELECT document_id, section, text_content, source, updated_at
+    FROM document_pages
+    WHERE document_id = ? AND section = ?
+  `);
+
+  const stmtGetDocPageBySource = db.prepare(`
+    SELECT document_id, section, text_content, source, updated_at
+    FROM document_pages
+    WHERE document_id = ? AND section = ? AND source = ?
+  `);
+
+  const stmtCountDocPages = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM document_pages
+    WHERE document_id = ?
+  `);
+
+  const stmtUpsertDocPage = db.prepare(`
+    INSERT INTO document_pages (document_id, section, text_content, source, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(document_id, section) DO UPDATE SET
+      text_content = excluded.text_content,
+      source = excluded.source,
+      updated_at = excluded.updated_at
+  `);
+
+  const stmtInsertSearch = db.prepare(`
+    INSERT INTO search_index (kind, document_id, highlight_id, section, title, content)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+
+  const stmtDeleteSearchDocSection = db.prepare(`
+    DELETE FROM search_index
+    WHERE kind = 'document' AND document_id = ? AND section = ?
+  `);
+
+  const stmtDeleteSearchForDoc = db.prepare(`
+    DELETE FROM search_index WHERE document_id = ?
+  `);
+
+  const stmtDeleteSearchForHighlight = db.prepare(`
+    DELETE FROM search_index WHERE highlight_id = ?
+  `);
+
+  const stmtDeleteSearchExplanationsForHighlight = db.prepare(`
+    DELETE FROM search_index WHERE kind = 'explanation' AND highlight_id = ?
+  `);
+
+  const stmtDeleteSearchHighlightRows = db.prepare(`
+    DELETE FROM search_index WHERE kind = 'highlight' AND highlight_id = ?
+  `);
+
+  const stmtDeleteSearchMessagesForHighlight = db.prepare(`
+    DELETE FROM search_index WHERE kind = 'message' AND highlight_id = ?
+  `);
+
+  const stmtUpdateSearchTitle = db.prepare(`
+    UPDATE search_index SET title = ? WHERE document_id = ?
+  `);
+
+  const stmtCountSearchForHighlightKind = db.prepare(`
+    SELECT COUNT(*) AS count FROM search_index WHERE kind = ? AND highlight_id = ?
+  `);
+
+  const stmtSearchAll = db.prepare(`
+    SELECT search_index.kind, search_index.document_id, d.title AS document_title, d.format AS document_format,
+           search_index.highlight_id, search_index.section,
+           snippet(search_index, 5, '${SNIPPET_START}', '${SNIPPET_END}', '…', 20) AS snippet_text,
+           bm25(search_index, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0) AS score
+    FROM search_index
+    INNER JOIN documents d ON d.id = search_index.document_id
+    WHERE search_index MATCH ?
+    ORDER BY score ASC
+    LIMIT ?
+  `);
+
+  const stmtSearchByDoc = db.prepare(`
+    SELECT search_index.kind, search_index.document_id, d.title AS document_title, d.format AS document_format,
+           search_index.highlight_id, search_index.section,
+           snippet(search_index, 5, '${SNIPPET_START}', '${SNIPPET_END}', '…', 20) AS snippet_text,
+           bm25(search_index, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0) AS score
+    FROM search_index
+    INNER JOIN documents d ON d.id = search_index.document_id
+    WHERE search_index MATCH ? AND search_index.document_id = ?
+    ORDER BY score ASC
+    LIMIT ?
+  `);
+
+  function syncHighlightExplanationsToSearch(highlightId: string): void {
+    const highlight = getHighlightById(highlightId);
+    if (!highlight) return;
+    const doc = getDocumentById(highlight.documentId);
+    if (!doc) return;
+    stmtDeleteSearchExplanationsForHighlight.run(highlightId);
+    const expRows = stmtListExpForHighlight.all(highlightId) as unknown as ExplanationRow[];
+    for (const exp of expRows) {
+      const text = [exp.content_md, exp.caption]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .join(' ')
+        .trim();
+      if (text) {
+        stmtInsertSearch.run(
+          'explanation',
+          doc.id,
+          highlightId,
+          highlight.section,
+          doc.title,
+          text,
+        );
+      }
+    }
+  }
+
+  function syncHighlightMessagesToSearch(highlightId: string): void {
+    const highlight = getHighlightById(highlightId);
+    if (!highlight) return;
+    const doc = getDocumentById(highlight.documentId);
+    if (!doc) return;
+    stmtDeleteSearchMessagesForHighlight.run(highlightId);
+    const msgRows = stmtListMessages.all(highlightId) as unknown as ExplanationMessageRow[];
+    for (const msg of msgRows) {
+      const text = msg.content_md.trim();
+      if (text) {
+        stmtInsertSearch.run(
+          'message',
+          doc.id,
+          highlightId,
+          highlight.section,
+          doc.title,
+          text,
+        );
+      }
+    }
+  }
+
   function isReady(): boolean {
     try {
       const row = db.prepare('SELECT 1 AS ok').get() as { ok: number } | undefined;
@@ -630,6 +887,9 @@ export function createDatabase(dbPath: string): DatabaseService {
       changes = Number(stmtUpdateAuthor.run(updates.author ?? null, id).changes);
     }
     if (changes === 0) return null;
+    if (hasTitle) {
+      stmtUpdateSearchTitle.run(updates.title!, id);
+    }
     return getDocumentById(id);
   }
 
@@ -655,6 +915,7 @@ export function createDatabase(dbPath: string): DatabaseService {
   function deleteDocument(id: string): DocumentRecord | null {
     const existing = getDocumentById(id);
     if (!existing) return null;
+    stmtDeleteSearchForDoc.run(id);
     stmtDeleteDoc.run(id);
     return existing;
   }
@@ -708,6 +969,11 @@ export function createDatabase(dbPath: string): DatabaseService {
       input.surroundingContext,
       now,
     );
+    const doc = getDocumentById(input.documentId);
+    if (doc && input.exact.trim().length > 0) {
+      stmtDeleteSearchHighlightRows.run(id);
+      stmtInsertSearch.run('highlight', doc.id, id, input.section, doc.title, input.exact.trim());
+    }
     return getHighlightById(id)!;
   }
 
@@ -715,6 +981,9 @@ export function createDatabase(dbPath: string): DatabaseService {
     const assetRows = stmtAssetKeysForHighlight.all(id) as unknown as Array<{ asset_key: string }>;
     const assetKeys = assetRows.map((r) => r.asset_key);
     const result = stmtDeleteHighlight.run(id);
+    if (Number(result.changes) > 0) {
+      stmtDeleteSearchForHighlight.run(id);
+    }
     return { deleted: Number(result.changes) > 0, assetKeys };
   }
 
@@ -750,6 +1019,7 @@ export function createDatabase(dbPath: string): DatabaseService {
       input.modelUsed,
       now,
     );
+    syncHighlightExplanationsToSearch(input.highlightId);
     return getExplanationById(id)!;
   }
 
@@ -784,6 +1054,7 @@ export function createDatabase(dbPath: string): DatabaseService {
       db.exec('ROLLBACK');
       throw err;
     }
+    syncHighlightExplanationsToSearch(input.highlightId);
     return {
       explanation: getExplanationById(id)!,
       previousAssetKey: previous?.assetKey ?? null,
@@ -803,6 +1074,20 @@ export function createDatabase(dbPath: string): DatabaseService {
     const id = input.id ?? crypto.randomUUID();
     const now = new Date().toISOString();
     stmtInsertMessage.run(id, input.highlightId, input.role, input.contentMd, now);
+    const highlight = getHighlightById(input.highlightId);
+    if (highlight && input.contentMd.trim().length > 0) {
+      const doc = getDocumentById(highlight.documentId);
+      if (doc) {
+        stmtInsertSearch.run(
+          'message',
+          doc.id,
+          input.highlightId,
+          highlight.section,
+          doc.title,
+          input.contentMd.trim(),
+        );
+      }
+    }
     return {
       id,
       highlightId: input.highlightId,
@@ -826,6 +1111,138 @@ export function createDatabase(dbPath: string): DatabaseService {
       explanations: Number(e.count),
       messages: Number(m.count),
     };
+  }
+
+  function mapDocPage(row: DocumentPageRow): DocumentPageRecord {
+    return {
+      documentId: row.document_id,
+      section: row.section,
+      textContent: row.text_content,
+      source: row.source as DocumentPageSource,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function getDocumentPage(
+    documentId: string,
+    section: number,
+    source?: DocumentPageSource,
+  ): DocumentPageRecord | null {
+    const row = (
+      source
+        ? stmtGetDocPageBySource.get(documentId, section, source)
+        : stmtGetDocPage.get(documentId, section)
+    ) as unknown as DocumentPageRow | undefined;
+    return row ? mapDocPage(row) : null;
+  }
+
+  function countDocumentPages(documentId: string): number {
+    const row = stmtCountDocPages.get(documentId) as { count: number };
+    return Number(row.count);
+  }
+
+  function upsertDocumentPage(input: UpsertDocumentPageInput): DocumentPageRecord {
+    const now = new Date().toISOString();
+    const doc = getDocumentById(input.documentId);
+    const cleaned = input.textContent.trim();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      stmtUpsertDocPage.run(input.documentId, input.section, cleaned, input.source, now);
+      stmtDeleteSearchDocSection.run(input.documentId, input.section);
+      if (doc && cleaned.length > 0) {
+        stmtInsertSearch.run('document', doc.id, '', input.section, doc.title, cleaned);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return getDocumentPage(input.documentId, input.section)!;
+  }
+
+  function upsertDocumentPages(
+    documentId: string,
+    pages: Array<{ section: number; textContent: string; source: DocumentPageSource }>,
+  ): void {
+    if (pages.length === 0) return;
+    const doc = getDocumentById(documentId);
+    if (!doc) return;
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const page of pages) {
+        const cleaned = page.textContent.trim();
+        stmtUpsertDocPage.run(documentId, page.section, cleaned, page.source, now);
+        stmtDeleteSearchDocSection.run(documentId, page.section);
+        if (cleaned.length > 0) {
+          stmtInsertSearch.run('document', doc.id, '', page.section, doc.title, cleaned);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  function search(
+    query: string,
+    options?: { documentId?: string; limit?: number },
+  ): SearchResultItem[] {
+    const ftsQuery = buildSafeFtsQuery(query);
+    if (!ftsQuery) return [];
+    const safeLimit = Math.min(
+      50,
+      Math.max(1, Number.isFinite(options?.limit) ? Math.trunc(options!.limit!) : 20),
+    );
+    const rows = (
+      options?.documentId
+        ? stmtSearchByDoc.all(ftsQuery, options.documentId, safeLimit)
+        : stmtSearchAll.all(ftsQuery, safeLimit)
+    ) as unknown as SearchRow[];
+
+    return rows.map((row) => ({
+      kind: row.kind as SearchResultKind,
+      documentId: row.document_id,
+      documentTitle: row.document_title,
+      documentFormat: row.document_format as DocumentFormat,
+      highlightId: row.highlight_id ? row.highlight_id : null,
+      section: Number(row.section),
+      snippetParts: parseSnippetParts(row.snippet_text),
+      score: Number(row.score),
+    }));
+  }
+
+  function syncMissingAnnotationsToSearchIndex(): number {
+    let synced = 0;
+    const docs = listDocuments();
+    for (const doc of docs) {
+      const highlights = listHighlightsForDocument(doc.id);
+      for (const h of highlights) {
+        const hCount = Number(
+          (stmtCountSearchForHighlightKind.get('highlight', h.id) as { count: number }).count,
+        );
+        if (hCount === 0 && h.exact.trim().length > 0) {
+          stmtInsertSearch.run('highlight', doc.id, h.id, h.section, doc.title, h.exact.trim());
+          synced += 1;
+        }
+        const eCount = Number(
+          (stmtCountSearchForHighlightKind.get('explanation', h.id) as { count: number }).count,
+        );
+        if (eCount === 0 && h.explanations.some((e) => e.contentMd || e.caption)) {
+          syncHighlightExplanationsToSearch(h.id);
+          synced += 1;
+        }
+        const mCount = Number(
+          (stmtCountSearchForHighlightKind.get('message', h.id) as { count: number }).count,
+        );
+        if (mCount === 0 && h.messages.length > 0) {
+          syncHighlightMessagesToSearch(h.id);
+          synced += 1;
+        }
+      }
+    }
+    return synced;
   }
 
   function close(): void {
@@ -859,6 +1276,12 @@ export function createDatabase(dbPath: string): DatabaseService {
     insertExplanationMessage,
     listAssetKeysForDocument,
     countDocumentRelations,
+    getDocumentPage,
+    countDocumentPages,
+    upsertDocumentPage,
+    upsertDocumentPages,
+    search,
+    syncMissingAnnotationsToSearchIndex,
     close,
   };
 }

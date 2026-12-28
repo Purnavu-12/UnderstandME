@@ -52,6 +52,7 @@ interface LibraryViewProps {
   onUpdate: (documentId: string, updates: { title?: string; author?: string | null }) => Promise<void>;
   onDelete: (documentId: string) => Promise<void>;
   onOpenShortcuts?: () => void;
+  onOpenSearch?: () => void;
 }
 
 type ShelfFilter = 'all' | 'in_progress' | 'unread' | 'pdf' | 'epub' | 'text' | 'notes';
@@ -118,6 +119,7 @@ export function LibraryView({
   onUpdate,
   onDelete,
   onOpenShortcuts,
+  onOpenSearch,
 }: LibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLDivElement>(null);
@@ -543,6 +545,22 @@ export function LibraryView({
                 )}
               </AnimatePresence>
             </div>
+
+            {onOpenSearch && documents.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                aria-label="Search books and notes"
+                title="Search books & notes (Ctrl+K)"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--line-border)] bg-[var(--surface-card)]/75 px-2.5 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--text-muted)]/60 hover:text-[var(--text-ink)]"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Search</span>
+                <kbd className="hidden rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[9.5px] lg:inline">
+                  Ctrl+K
+                </kbd>
+              </button>
+            )}
 
             {onOpenShortcuts && (
               <button
