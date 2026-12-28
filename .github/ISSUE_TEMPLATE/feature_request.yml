@@ -1,0 +1,29 @@
+name: Feature Request
+description: Suggest an improvement or new capability for UnderstandME.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What reading or study workflow would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, UI, or API change you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternate approaches you considered.
+  - type: checkboxes
+    id: local-first
+    attributes:
+      label: Local-first alignment
+      options:
+        - label: Works without mandatory accounts, cloud sync, or background AI calls.

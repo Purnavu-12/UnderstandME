@@ -57,15 +57,15 @@
 | Cleanup | **PASS** | Isolated `verify-data` deleted; port `3000` stopped & clear; pre-existing user PDF in `data/uploads/` (`dd20cc9d-6be0-406d-a7dd-6733b9c7ad9d.pdf`) left untouched; `data/assets/` = `0` |
 
 ## Evidence Screenshots (M4.5)
-- Empty Library desktop: `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_2_shot_1_library_empty_desktop.png`
-- EPUB Light reader + drawer + highlight lock: `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_16_shot_1_epub_reader_light_drawer.png`
-- EPUB Visual tab (calm `429` card): `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_18_shot_1_epub_visual_tab.png`
-- EPUB Dark reader + drawer: `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_20_shot_1_epub_reader_dark_drawer.png`
-- Populated Library desktop: `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_22_shot_1_library_populated_desktop.png`
-- Library System Status popover: `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_24_shot_1_library_status_popover.png`
-- PDF `Fit width` zoom menu: `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_28_shot_1_pdf_reader_fit_width.png`
-- Mobile Library (`390×844`): `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_41_shot_1_library_mobile.png`
-- Mobile EPUB bottom sheet (`390×844`): `C:/Users/ASUS/.gemini/antigravity/brain/71766eb4-5764-433b-bdc3-03e6cde6f9a7/evidence/step_45_shot_1_epub_reader_mobile_sheet.png`
+- Empty Library desktop: captured during M4.5 verification (`step_2_shot_1_library_empty_desktop.png`)
+- EPUB Light reader + drawer + highlight lock: [docs/screenshots/web-reader-light.png](docs/screenshots/web-reader-light.png)
+- EPUB Visual tab (calm `429` card): captured during M4.5 verification (`step_18_shot_1_epub_visual_tab.png`)
+- EPUB Dark reader + drawer: [docs/screenshots/web-reader-dark.png](docs/screenshots/web-reader-dark.png)
+- Populated Library desktop: [docs/screenshots/web-library.png](docs/screenshots/web-library.png)
+- Library System Status popover: captured during M4.5 verification (`step_24_shot_1_library_status_popover.png`)
+- PDF `Fit width` zoom menu: [docs/screenshots/web-pdf-reader.png](docs/screenshots/web-pdf-reader.png)
+- Mobile Library (`390×844`): [docs/screenshots/mobile-library.png](docs/screenshots/mobile-library.png)
+- Mobile EPUB bottom sheet (`390×844`): [docs/screenshots/mobile-reader-sheet.png](docs/screenshots/mobile-reader-sheet.png)
 
 ## Open Non-Blockers & Phase 2 Readiness
 - Active `.env.local` Gemini API key is on Free Tier (`limit: 0` on `gemini-3.1-flash-lite-image`); live image generation activates automatically with a billing-enabled key.

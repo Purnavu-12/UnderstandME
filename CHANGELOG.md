@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to **UnderstandME** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-28
+
+First Phase 1 open-source release covering milestones **M0** through **M4.5**.
+
+### Added
+- **Local-first foundation (M0–M1)**: Express + Vite + React 19 + TypeScript strict-mode workspace backed by built-in `node:sqlite` (`>= 22.13.0`) and atomic UUID-locked storage inside `DATA_DIR` (`./data`).
+- **Multi-format library & uploads**: `.txt`, `.md`/`.markdown`, `.pdf`, and `.epub` imports (25 MB cap, SHA-256 deduplication, full-window drag-and-drop, inline delete confirmation).
+- **Grounded AI companion (M2)**:
+  - Server-sent events (SSE) text explanations at `Simple`, `Standard`, and `Technical` depth with SHA-256 caching and Stop/Retry controls.
+  - Passage-anchored follow-up Q&A persisted in SQLite with clean rollback on abort or failure.
+  - Two-step visual planner and image asset pipeline (`Diagram`, `Metaphor`, `Illustration`) with lightbox zoom, download, regenerate, and calm Free Tier `429` guidance.
+  - Non-mutating persistent yellow highlight overlays and deliberate `SelectionPopover` (`E`, `V`, `Esc`).
+- **PDF reader (M3)**: `pdfjs-dist` v6 rendering with high-DPI canvas, selectable `.textLayer`, outline/TOC sidebar, custom single-line zoom menu (`Fit width`, `75%–200%`), HTTP `Range` (`206`) streaming, and automatic scanned-PDF `needsOcr` detection.
+- **EPUB reader & export (M4)**: `foliate-js` EPUB reader with server-side `@zip.js/zip.js` validation (magic bytes, zip-bomb caps, `mimetype` check, path-traversal guard, EPUB 3 `nav` / EPUB 2 `ncx` TOC), iframe coordinate translation, shared `usePassageCompanion` hook, `React.lazy` reader code-splitting, and Markdown study-pack export (`GET /api/documents/:id/export.md`).
+- **Production UI/UX overhaul (M4.5)**:
+  - Offline-bundled `@fontsource-variable` typography (**Newsreader** normal + italic, **Plus Jakarta Sans**, **JetBrains Mono**).
+  - Light (Paper), Sepia, and Dark (Obsidian Reading Room) themes with subtle pure-CSS rag-paper grain on light/sepia only.
+  - Redesigned reading desk `LibraryView` with **Continue Reading** hero card, deterministic typographic book covers, **Recent Highlights** strip (`GET /api/highlights/recent` + `highlightCount` on documents), client-side search, and **System Status** popover.
+  - Deep linking (`#doc=<uuid>&highlight=<uuid>`) opening cached highlights immediately with zero extra AI calls.
+  - Tabbed card-deck `ExplanationDrawer` (`Text | Visual | Q&A`) with Motion `layoutId` indicator and spring-animated mobile bottom sheet.
+  - Razor-thin top reading-progress hairline across TXT/MD, PDF, and EPUB.
+  - `ResizeObserver`-locked EPUB highlights and crisp single-line PDF `Fit width` zoom menu.
+- **Open-source release hygiene**: Screenshots gallery in `README.md`, updated `.env.example`, `LICENSE` (MIT), `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub Actions CI, and issue/PR templates.
