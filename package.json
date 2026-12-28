@@ -1,8 +1,33 @@
 {
   "name": "understandme",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "Local-first interactive book and document reader with context-aware, on-demand AI explanations.",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "keywords": [
+    "ebook-reader",
+    "pdf-reader",
+    "epub",
+    "foliate-js",
+    "pdfjs",
+    "gemini",
+    "local-first",
+    "sqlite",
+    "react",
+    "typescript"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Purnavu-12/UnderstandME.git"
+  },
+  "homepage": "https://github.com/Purnavu-12/UnderstandME#readme",
+  "bugs": {
+    "url": "https://github.com/Purnavu-12/UnderstandME/issues"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contributing Guide
+    url: https://github.com/Purnavu-12/UnderstandME/blob/main/CONTRIBUTING.md
+    about: How to set up locally, run tests, and submit a pull request.
