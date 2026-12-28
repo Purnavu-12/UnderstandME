@@ -21,7 +21,7 @@ import type {
 import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
 import { computeHighlightOverlays } from '../lib/highlight-overlay.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
-import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ExplanationDrawer, type CompanionTab } from './ExplanationDrawer.tsx';
 import { ExportMenu } from './ExportMenu.tsx';
 import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
@@ -34,6 +34,8 @@ interface EpubReaderProps {
   onConsumeInitialHighlight?: () => void;
   initialSection?: number | null;
   onConsumeInitialSection?: () => void;
+  initialTab?: CompanionTab | null;
+  onConsumeInitialTab?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (sectionIndex: number) => void;
@@ -175,6 +177,8 @@ export function EpubReader({
   onConsumeInitialHighlight,
   initialSection,
   onConsumeInitialSection,
+  initialTab,
+  onConsumeInitialTab,
   aiConfigured,
   onBack,
   onProgressChange,
@@ -219,6 +223,8 @@ export function EpubReader({
     documentId: doc.id,
     initialHighlightId,
     onConsumeInitialHighlight,
+    initialTab,
+    onConsumeInitialTab,
     onNavigateToHighlightSection: (sec) => {
       if (sec !== sectionIndex) {
         goToSection(sec);
@@ -868,6 +874,8 @@ export function EpubReader({
           onAskFollowup={(q) => void companion.askFollowup(q)}
           onStopFollowup={companion.stopFollowup}
           onDeleteHighlight={companion.deleteActiveHighlight}
+          preferredTab={companion.preferredTab}
+          onConsumePreferredTab={companion.consumePreferredTab}
         />
       </div>
 

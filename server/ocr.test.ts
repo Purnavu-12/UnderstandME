@@ -181,4 +181,43 @@ describe('server/ocr', () => {
     });
     expect(missing.status).toBe(404);
   });
+
+  it('formats 429 quota errors via extractFriendlyAiError', async () => {
+    const pdfId = crypto.randomUUID();
+    db.insertDocument({
+      id: pdfId,
+      title: 'Quota Test PDF',
+      format: 'pdf',
+      storageKey: `uploads/${pdfId}.pdf`,
+      sha256: 'quotatestpdfsha',
+      byteSize: 1000,
+      pageCount: 1,
+      needsOcr: true,
+      toc: [],
+    });
+
+    generateContentMock.mockRejectedValueOnce(
+      new Error(
+        JSON.stringify({
+          error: {
+            code: 429,
+            status: 'RESOURCE_EXHAUSTED',
+            message: 'Quota exceeded, limit: 0, model: gemini-3.5-flash-lite',
+          },
+        }),
+      ),
+    );
+
+    const res = await fetch(`${baseUrl}/api/documents/${pdfId}/pages/1/ocr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64: VALID_PNG_BASE64, mimeType: 'image/png' }),
+    });
+    expect(res.status).toBe(429);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toBe(
+      'Gemini API quota exceeded (429): Quota exceeded, limit: 0, model: gemini-3.5-flash-lite',
+    );
+    expect(json.error).not.toContain('Image generation requires');
+  });
 });

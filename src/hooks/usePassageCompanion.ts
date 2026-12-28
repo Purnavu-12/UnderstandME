@@ -9,7 +9,7 @@ import type {
   SelectionEvent,
   TextLocator,
 } from '../../shared/types.ts';
-import type { DrawerSectionStatus } from '../components/ExplanationDrawer.tsx';
+import type { CompanionTab, DrawerSectionStatus } from '../components/ExplanationDrawer.tsx';
 import { consumeSseStream } from '../lib/sse.ts';
 
 export interface ActiveCompanionContext {
@@ -71,6 +71,8 @@ export interface UsePassageCompanionOptions {
   documentId: string;
   initialHighlightId?: string | null;
   onConsumeInitialHighlight?: () => void;
+  initialTab?: CompanionTab | null;
+  onConsumeInitialTab?: () => void;
   enrichContext?: (selection: SelectionEvent) => Promise<string>;
   onNavigateToHighlightSection?: (section: number) => void;
 }
@@ -79,10 +81,13 @@ export function usePassageCompanion({
   documentId,
   initialHighlightId,
   onConsumeInitialHighlight,
+  initialTab,
+  onConsumeInitialTab,
   enrichContext,
   onNavigateToHighlightSection,
 }: UsePassageCompanionOptions) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [preferredTab, setPreferredTab] = useState<CompanionTab | null>(null);
   const [drawerWidth, setDrawerWidth] = useState<number>(loadDrawerWidth);
   const [popoverSelection, setPopoverSelection] = useState<SelectionEvent | null>(null);
   const [highlights, setHighlights] = useState<HighlightWithExplanations[]>([]);
@@ -143,6 +148,7 @@ export function usePassageCompanion({
     consumedHighlightRef.current = null;
     setPopoverSelection(null);
     setDrawerOpen(false);
+    setPreferredTab(null);
     setActiveContext(null);
     setTextStatus('idle');
     setTextContent('');
@@ -357,10 +363,21 @@ export function usePassageCompanion({
     const match = highlights.find((h) => h.id === initialHighlightId);
     if (match) {
       consumedHighlightRef.current = initialHighlightId;
+      if (initialTab) {
+        setPreferredTab(initialTab);
+        onConsumeInitialTab?.();
+      }
       openSavedHighlight(match);
       onConsumeInitialHighlight?.();
     }
-  }, [initialHighlightId, highlights, openSavedHighlight, onConsumeInitialHighlight]);
+  }, [
+    initialHighlightId,
+    initialTab,
+    highlights,
+    openSavedHighlight,
+    onConsumeInitialHighlight,
+    onConsumeInitialTab,
+  ]);
 
   const triggerActionFromPopover = useCallback(
     (action: ExplanationAction, clearSelection?: () => void) => {
@@ -497,11 +514,18 @@ export function usePassageCompanion({
 
   const closeDrawer = useCallback(() => {
     abortAll();
+    setPreferredTab(null);
     setDrawerOpen(false);
   }, [abortAll]);
 
+  const consumePreferredTab = useCallback(() => {
+    setPreferredTab(null);
+  }, []);
+
   return {
     drawerOpen,
+    preferredTab,
+    consumePreferredTab,
     drawerWidth,
     setDrawerWidth,
     popoverSelection,

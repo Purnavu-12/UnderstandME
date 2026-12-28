@@ -18,7 +18,7 @@ import {
   type HighlightOverlayItem,
 } from '../lib/highlight-overlay.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
-import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ExplanationDrawer, type CompanionTab } from './ExplanationDrawer.tsx';
 import { ExportMenu } from './ExportMenu.tsx';
 import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
@@ -34,6 +34,8 @@ interface TextReaderProps {
   onConsumeInitialHighlight?: () => void;
   initialSection?: number | null;
   onConsumeInitialSection?: () => void;
+  initialTab?: CompanionTab | null;
+  onConsumeInitialTab?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (section: number, progressPercent?: number) => void;
@@ -68,6 +70,8 @@ export function TextReader({
   onConsumeInitialHighlight,
   initialSection,
   onConsumeInitialSection,
+  initialTab,
+  onConsumeInitialTab,
   aiConfigured,
   onBack,
   onProgressChange,
@@ -94,6 +98,8 @@ export function TextReader({
     documentId: doc.id,
     initialHighlightId,
     onConsumeInitialHighlight,
+    initialTab,
+    onConsumeInitialTab,
   });
 
   useEffect(() => {
@@ -580,6 +586,8 @@ export function TextReader({
           onAskFollowup={(q) => void companion.askFollowup(q)}
           onStopFollowup={companion.stopFollowup}
           onDeleteHighlight={companion.deleteActiveHighlight}
+          preferredTab={companion.preferredTab}
+          onConsumePreferredTab={companion.consumePreferredTab}
         />
       </div>
 

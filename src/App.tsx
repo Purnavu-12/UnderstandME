@@ -10,6 +10,7 @@ import type {
   UploadDocumentResponse,
 } from '../shared/types.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import type { CompanionTab } from './components/ExplanationDrawer.tsx';
 import { LibraryView } from './components/LibraryView.tsx';
 import { SearchPalette } from './components/SearchPalette.tsx';
 import { ShortcutsModal } from './components/ShortcutsModal.tsx';
@@ -40,15 +41,17 @@ interface ParsedHashRoute {
   docId: string | null;
   highlightId: string | null;
   section: number | null;
+  tab: CompanionTab | null;
 }
 
 function parseHashRoute(): ParsedHashRoute {
   const raw = window.location.hash.replace(/^#/, '');
-  if (!raw) return { docId: null, highlightId: null, section: null };
+  if (!raw) return { docId: null, highlightId: null, section: null, tab: null };
   const params = new URLSearchParams(raw);
   const docId = params.get('doc');
   const highlightId = params.get('highlight');
   const rawSection = params.get('section');
+  const rawTab = params.get('tab');
   const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   let section: number | null = null;
   if (rawSection !== null && /^\d+$/.test(rawSection)) {
@@ -57,10 +60,13 @@ function parseHashRoute(): ParsedHashRoute {
       section = num;
     }
   }
+  const tab: CompanionTab | null =
+    rawTab === 'qa' || rawTab === 'visual' || rawTab === 'text' ? rawTab : null;
   return {
     docId: docId && uuidRe.test(docId) ? docId : null,
     highlightId: highlightId && uuidRe.test(highlightId) ? highlightId : null,
     section,
+    tab,
   };
 }
 
@@ -258,21 +264,33 @@ export default function App() {
     [fetchLibraryData],
   );
 
-  const handleOpenDocument = useCallback((id: string, highlightId?: string, section?: number) => {
-    const params = new URLSearchParams({ doc: id });
-    if (typeof section === 'number' && Number.isInteger(section) && section >= 0) {
-      params.set('section', String(section));
-    }
-    if (highlightId) {
-      params.set('highlight', highlightId);
-    }
-    window.location.hash = params.toString();
-    setRoute({ docId: id, highlightId: highlightId ?? null, section: section ?? null });
-  }, []);
+  const handleOpenDocument = useCallback(
+    (id: string, highlightId?: string, section?: number, tab?: CompanionTab) => {
+      const params = new URLSearchParams({ doc: id });
+      if (typeof section === 'number' && Number.isInteger(section) && section >= 0) {
+        params.set('section', String(section));
+      }
+      if (highlightId) {
+        params.set('highlight', highlightId);
+      }
+      if (tab) {
+        params.set('tab', tab);
+      }
+      window.location.hash = params.toString();
+      setRoute({
+        docId: id,
+        highlightId: highlightId ?? null,
+        section: section ?? null,
+        tab: tab ?? null,
+      });
+    },
+    [],
+  );
 
   const handleSelectSearchResult = useCallback(
     (item: SearchResultItem) => {
-      handleOpenDocument(item.documentId, item.highlightId ?? undefined, item.section);
+      const tab: CompanionTab | undefined = item.kind === 'message' ? 'qa' : undefined;
+      handleOpenDocument(item.documentId, item.highlightId ?? undefined, item.section, tab);
     },
     [handleOpenDocument],
   );
@@ -283,6 +301,7 @@ export default function App() {
       if (activeDocId) {
         const params = new URLSearchParams({ doc: activeDocId });
         if (prev.section !== null) params.set('section', String(prev.section));
+        if (prev.tab) params.set('tab', prev.tab);
         window.history.replaceState(null, '', `#${params.toString()}`);
       }
       return { ...prev, highlightId: null };
@@ -295,15 +314,29 @@ export default function App() {
       if (activeDocId) {
         const params = new URLSearchParams({ doc: activeDocId });
         if (prev.highlightId) params.set('highlight', prev.highlightId);
+        if (prev.tab) params.set('tab', prev.tab);
         window.history.replaceState(null, '', `#${params.toString()}`);
       }
       return { ...prev, section: null };
     });
   }, [activeDocId]);
 
+  const handleConsumeInitialTab = useCallback(() => {
+    setRoute((prev) => {
+      if (!prev.tab) return prev;
+      if (activeDocId) {
+        const params = new URLSearchParams({ doc: activeDocId });
+        if (prev.section !== null) params.set('section', String(prev.section));
+        if (prev.highlightId) params.set('highlight', prev.highlightId);
+        window.history.replaceState(null, '', `#${params.toString()}`);
+      }
+      return { ...prev, tab: null };
+    });
+  }, [activeDocId]);
+
   const handleBackToLibrary = useCallback(() => {
     window.location.hash = '';
-    setRoute({ docId: null, highlightId: null, section: null });
+    setRoute({ docId: null, highlightId: null, section: null, tab: null });
     void fetchLibraryData();
   }, [fetchLibraryData]);
 
@@ -387,6 +420,8 @@ export default function App() {
             onConsumeInitialHighlight={handleConsumeInitialHighlight}
             initialSection={route.section}
             onConsumeInitialSection={handleConsumeInitialSection}
+            initialTab={route.tab}
+            onConsumeInitialTab={handleConsumeInitialTab}
             aiConfigured={health?.aiConfigured ?? false}
             onBack={handleBackToLibrary}
             onProgressChange={handleProgressChange}
@@ -410,6 +445,8 @@ export default function App() {
             onConsumeInitialHighlight={handleConsumeInitialHighlight}
             initialSection={route.section}
             onConsumeInitialSection={handleConsumeInitialSection}
+            initialTab={route.tab}
+            onConsumeInitialTab={handleConsumeInitialTab}
             aiConfigured={health?.aiConfigured ?? false}
             onBack={handleBackToLibrary}
             onProgressChange={handleProgressChange}
@@ -429,6 +466,8 @@ export default function App() {
           onConsumeInitialHighlight={handleConsumeInitialHighlight}
           initialSection={route.section}
           onConsumeInitialSection={handleConsumeInitialSection}
+          initialTab={route.tab}
+          onConsumeInitialTab={handleConsumeInitialTab}
           aiConfigured={health?.aiConfigured ?? false}
           onBack={handleBackToLibrary}
           onProgressChange={handleProgressChange}

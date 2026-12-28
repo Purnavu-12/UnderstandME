@@ -66,6 +66,10 @@ export interface ExplanationDrawerProps {
 
   // Delete highlight
   onDeleteHighlight: () => Promise<void>;
+
+  // Optional tab override (e.g. deep-linking to Q&A from search)
+  preferredTab?: CompanionTab | null;
+  onConsumePreferredTab?: () => void;
 }
 
 const LEVELS: Array<{ value: ExplanationLevel; label: string }> = [
@@ -121,6 +125,8 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
     onAskFollowup,
     onStopFollowup,
     onDeleteHighlight,
+    preferredTab,
+    onConsumePreferredTab,
   } = props;
 
   const instanceId = useId();
@@ -144,6 +150,14 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
 
   // Pick a sensible initial tab when the drawer newly opens or switches passage
   useEffect(() => {
+    if (open && preferredTab) {
+      prevOpenRef.current = open;
+      prevSelectionRef.current = selectionText;
+      setActiveTab(preferredTab);
+      onConsumePreferredTab?.();
+      return;
+    }
+
     const justOpened = open && !prevOpenRef.current;
     const changedPassage = open && selectionText !== prevSelectionRef.current;
     prevOpenRef.current = open;
@@ -160,7 +174,7 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
         setActiveTab('text');
       }
     }
-  }, [open, selectionText, imageStatus, textStatus, textContent]);
+  }, [open, selectionText, imageStatus, textStatus, textContent, preferredTab, onConsumePreferredTab]);
 
   useEffect(() => {
     if (activeTab === 'qa' && (messages.length > 0 || followupDraftText)) {

@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { assertAllowedModel, getAI, TEXT_MODEL, type AIClient } from './ai.ts';
 import type { DatabaseService } from './db.ts';
+import { extractFriendlyAiError } from './explain.ts';
 import { isValidUuid } from './security.ts';
 
 const MAX_OCR_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -205,10 +206,11 @@ export function createOcrRouter(options: OcrRouterOptions): express.Router {
 
       res.json({ page, text: transcribed, cached: false });
     } catch (err) {
-      const raw = err instanceof Error ? err.message : 'Failed to run OCR on page.';
-      const status = /429|RESOURCE_EXHAUSTED|quota exceeded/i.test(raw) ? 429 : 500;
       console.error('OCR error:', err);
-      res.status(status).json({ error: raw });
+      const friendly = extractFriendlyAiError(err, 'Failed to run OCR on page.', {
+        includeImageBillingHint: false,
+      });
+      res.status(friendly.status).json({ error: friendly.message });
     }
   });
 

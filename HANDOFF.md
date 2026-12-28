@@ -50,7 +50,6 @@
 | Cleanup | **PASS** | Isolated scratch `verify-data-w2` deleted; port `3012` stopped; pre-existing `data/` untouched |
 
 ## Open Non-Blockers & Wave 3 Readiness
-- Minor UX polish candidate: deep-linking directly from a `kind: 'message'` (Q&A) search result could auto-focus the `Q&A` tab inside `ExplanationDrawer` (currently opens on `Text` tab with `Q&A 2` badge visible).
 - `esbuild` logs 1 benign CJS warning for the unused ESM `import.meta` branch in `getRuntimeDir()`.
 - Node `v24.12.0` prints `ExperimentalWarning: SQLite is an experimental feature` on stderr when importing `node:sqlite`.
 - Active `.env.local` Gemini API key remains on Free Tier (`limit: 0` on `gemini-3.1-flash-lite-image`; `gemini-3.5-flash-lite` multimodal OCR works live on Free Tier!).

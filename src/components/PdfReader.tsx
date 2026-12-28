@@ -38,7 +38,7 @@ import {
 } from '../lib/highlight-overlay.ts';
 import { pdfjsLib } from '../lib/pdf-worker.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
-import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ExplanationDrawer, type CompanionTab } from './ExplanationDrawer.tsx';
 import { ExportMenu } from './ExportMenu.tsx';
 import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
@@ -51,6 +51,8 @@ interface PdfReaderProps {
   onConsumeInitialHighlight?: () => void;
   initialSection?: number | null;
   onConsumeInitialSection?: () => void;
+  initialTab?: CompanionTab | null;
+  onConsumeInitialTab?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (pageNumber: number) => void;
@@ -108,6 +110,8 @@ export function PdfReader({
   onConsumeInitialHighlight,
   initialSection,
   onConsumeInitialSection,
+  initialTab,
+  onConsumeInitialTab,
   aiConfigured,
   onBack,
   onProgressChange,
@@ -203,6 +207,8 @@ export function PdfReader({
     documentId: doc.id,
     initialHighlightId,
     onConsumeInitialHighlight,
+    initialTab,
+    onConsumeInitialTab,
     enrichContext: buildEnrichedContext,
     onNavigateToHighlightSection: (sec) => {
       if (sec !== pageNumber && sec >= 1 && sec <= numPages) {
@@ -1042,6 +1048,8 @@ export function PdfReader({
           onAskFollowup={(q) => void companion.askFollowup(q)}
           onStopFollowup={companion.stopFollowup}
           onDeleteHighlight={companion.deleteActiveHighlight}
+          preferredTab={companion.preferredTab}
+          onConsumePreferredTab={companion.consumePreferredTab}
         />
       </div>
 
