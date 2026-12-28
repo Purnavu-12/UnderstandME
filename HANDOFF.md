@@ -1,76 +1,56 @@
 # UnderstandME — Handoff
 
 ## Active Milestone
-- **Milestone**: M4.5 — Production UI/UX Overhaul (`Annotated Folio × Index Card Atelier × Obsidian Reading Room`)
-- **Status**: **COMPLETE** (branch `feat/m4.5-production-ui`; NOT pushed; Phase 2 / M5 video NOT started)
-- **Branch**: `feat/m4.5-production-ui` (branched from `feat/m4-epub-and-export` at `2002721`)
-- **Verified M4.5 Code SHA**: `d03a2dc46dade08b9d1188a6211e06e29bb6d66c` (`feat: m4.5 production UI overhaul, offline fonts, recent highlights, and M4 fixes`)
+- **Milestone**: Wave 2 (`v0.2.0`) — FTS5 Search (`Ctrl+K`), Portable `.zip` Study Pack, and On-Demand Scanned PDF OCR
+- **Status**: **COMPLETE** (branch `feat/v0.2.0-search-zip-and-ocr`; NOT pushed; Wave 3 / M5 Track A video NOT started)
+- **Base HEAD**: `9a8fcf2` (branch `fix/v0.1.1-hardening-and-continuity`)
+- **Branch**: `feat/v0.2.0-search-zip-and-ocr`
+- **Zero new dependencies added**: reused built-in `node:sqlite` (`fts5`), `@zip.js/zip.js`, and `gemini-3.5-flash-lite`.
 
-## M4.5 Changes Completed
-1. **Offline-safe variable typography (`package.json`, `src/main.tsx`, `src/index.css`)**:
-   - Installed and bundled `@fontsource-variable/newsreader` (normal + `wght-italic.css`), `@fontsource-variable/plus-jakarta-sans`, and `@fontsource-variable/jetbrains-mono` (`6.0.1`).
-   - All `.woff2` assets emit cleanly inside `dist/assets/` and load exclusively from `127.0.0.1:3000` (0 external Google Fonts CDN calls).
-2. **Backend additions & tests (`shared/types.ts`, `server/db.ts`, `server/explain.ts`, `server/db-storage.test.ts`, `server/explain.test.ts`, `server/export.test.ts`)**:
-   - Added `highlightCount: number` to `DocumentSummary` via `LEFT JOIN ... GROUP BY` in `listDocuments()` and correlated subqueries in `getDocumentById()` / `getDocumentBySha256()`.
-   - Added `RecentHighlightSummary` type, `db.listRecentHighlights(limit = 6)`, and `GET /api/highlights/recent?limit=6` (clamped `1..20`) returning `hasText`, `hasImage`, and truncated `snippet`.
-   - Added unit tests covering `highlightCount`, `snippet` truncation, `hasText`/`hasImage`, and limit clamping (`1..20`).
-3. **Deep linking & reduced motion (`src/App.tsx`, `src/hooks/usePassageCompanion.ts`)**:
-   - Extended hash parsing to `#doc=<uuid>` and optional `#doc=<uuid>&highlight=<highlightUuid>`.
-   - Clicking a Recent Highlight opens the matching document and immediately opens `ExplanationDrawer` with the cached highlight (0 extra `/api/explain/text` calls), then cleans `&highlight=` from the URL hash via `history.replaceState`.
-   - Wrapped `<App />` in `<MotionConfig reducedMotion="user">`.
-   - Synced global `data-theme` (`light | sepia | dark`) across Library and Readers via `localStorage`.
-4. **Design tokens & global polish (`src/index.css`)**:
-   - Defined Tailwind v4 `@theme` + CSS custom properties for Light (`#F7F3EA`), Sepia (`#F3EBDA`), and Dark (`#141412`) palettes plus `color-scheme: light/dark`.
-   - Pure CSS subtle SVG noise grain overlay (~2.5% opacity) on Light/Sepia canvases only.
-   - Accessible `focus-visible` rings, delicate custom scrollbars, tactile card shadows, and top reading-progress hairline utility styles.
-5. **Library reading desk redesign (`src/components/LibraryView.tsx`, `src/components/BookCover.tsx`, `src/lib/book-cover.ts`)**:
-   - Removed stale `"before M2"` and ``".txt or .md"`` copy.
-   - Single-row top bar: logo mark, Search library filter, compact System Status dot pill (popover shows `AI Service`, `SQLite Store`, `Local Storage`, `Node`, models, and `Paper | Sepia | Night` appearance switcher), and primary `Import` button.
-   - Full-window drag-and-drop overlay (`Drop .txt, .md, .pdf, or .epub to add to your library`).
-   - Warm editorial Empty state + dropzone; Populated asymmetric bento desk with **Continue Reading** hero + deterministic SVG/CSS typographic book covers, **Recent Highlights** strip, and responsive **Your Shelf** grid with inline `Confirm / Cancel` delete controls.
-6. **Tabbed card deck companion (`src/components/ExplanationDrawer.tsx`)**:
-   - Replaced vertical scroll with `Text | Visual | Q&A` tabs using Motion `layoutId` indicator (ready for Phase 2 `Video` tab).
-   - Pinned passage quote with expand toggle, subtle `Cached` badge, vermilion `#D94B2B` streaming pulse dot, framed visual card + lightbox + calm Free Tier `429` setup card, and pinned Q&A composer.
-   - Mobile (`< sm`): rounded-t-2xl bottom sheet with drag handle, `max-h-[85dvh]`, safe-area padding, and spring slide animation.
-7. **Reader chrome & M4 bug fixes (`ReadingProgressHairline.tsx`, `SelectionPopover.tsx`, `TextReader.tsx`, `PdfReader.tsx`, `EpubReader.tsx`)**:
-   - Added razor-thin `2px` top reading progress hairline reflecting scroll position (TXT/MD), `pageNumber / numPages` (PDF), or `(sectionIndex + 1) / pageCount` (EPUB).
-   - Calmer single-line reader headers, borderless Contents/Notes rail with yellow bar active marker, and dark ink `SelectionPopover` with `150ms` Motion entrance/exit.
-   - **M4 Bug 1 fixed (`EpubReader.tsx`)**: `ResizeObserver` on `chapterDoc.body` + settled repaint keeps highlight bands locked onto `"overshoot and oscillation"` with `ExplanationDrawer` open. Also added `min-height: 100%` + matching `bg-[var(--reader-bg)]` on EPUB host container for seamless Dark mode.
-   - **M4 Bug 2 fixed (`PdfReader.tsx`)**: Replaced cramped native `<select>` with a clean `min-w-[116px]` custom zoom dropdown (`Fit width` + `75%–200%`, single `ChevronDown`, zero caret wrap).
+## Wave 2 (`v0.2.0`) Changes Completed
+1. **Schema migration (`PRAGMA user_version = 3`) & FTS5 sync (`shared/types.ts`, `server/db.ts`)**:
+   - Verified built-in `node:sqlite` on Node `v24.12.0` supports `fts5` with `porter unicode61`.
+   - Added `document_pages` (`document_id, section, text_content, source` PK `(document_id, section)`) and `search_index` FTS5 virtual table (`kind`, `document_id`, `highlight_id`, `section`, `title`, `content`).
+   - Kept `search_index` synchronized on document upload, rename, delete, highlight/explanation/Q&A insert & delete, and OCR upsert.
+   - Added `buildSafeFtsQuery()` (handles `C++`, `foo-bar`, unmatched quotes, reserved operators `OR`/`AND`/`NOT`/`NEAR`) and `parseSnippetParts()` for safe structured React highlighting without `dangerouslySetInnerHTML`.
+2. **Text extraction, backfill & Search API (`server/search.ts`, `server/pdf.ts`, `server/epub.ts`, `server/documents.ts`, `server.ts`)**:
+   - Extracted plain text on upload across TXT, MD (split by heading sections aligned with TOC), PDF (all pages during `inspectPdfBuffer`), and EPUB (stripped spine XHTML chapters during `inspectEpubBuffer`).
+   - Added non-blocking idempotent `backfillSearchIndex()` at startup (skips missing/corrupt files safely).
+   - Added `GET /api/search?q=<query>&documentId=<optionalUuid>&limit=20` with `bm25` ranking and safe `snippetParts`.
+3. **Portable `.zip` Study Pack export (`server/export.ts`, `server/documents.ts`, `src/components/ExportMenu.tsx`)**:
+   - Added optional `assetPathMap` rewriting to `formatStudyPackMarkdown()` so `.md` keeps `/api/assets/<id>` and `.zip` rewrites to `./assets/<id>.<ext>`.
+   - Added `GET /api/documents/:id/export.zip` via `@zip.js/zip.js` (`ZipWriter`, `Uint8ArrayWriter`, `Uint8ArrayReader`) bundling `notes.md` and referenced image assets.
+   - Added `ExportMenu` dropdown in `TextReader`, `PdfReader`, and `EpubReader` offering **Markdown (.md)** and **Portable ZIP (.zip)**.
+4. **On-demand scanned PDF OCR (`server/ocr.ts`, `src/components/PdfReader.tsx`)**:
+   - Added `GET` / `POST /api/documents/:id/pages/:page/ocr` with Zod validation, Base64 decoding, `4 MB` cap, PNG/JPEG magic-byte check, rate limiting, SQLite cache lookup, `gemini-3.5-flash-lite` verbatim transcription, and immediate FTS5 indexing.
+   - Bumped `express.json({ limit: '6mb' })` in `server.ts` to accommodate Base64-encoded 4 MB page images.
+   - Added **OCR this page** / **Show OCR text** banner controls and a selectable **OCR Text** pane in `PdfReader.tsx` wired to `extractSelectionEvent` for highlights, Explain, Visualize, and Q&A.
+5. **Global Command Palette & Deep Linking (`src/components/SearchPalette.tsx`, `src/App.tsx`, `src/components/ShortcutsModal.tsx`, `src/components/LibraryView.tsx`, `src/components/EpubReader.tsx`, `src/components/TextReader.tsx`)**:
+   - Added `SearchPalette` triggered by `Ctrl+K` / `⌘K` everywhere (including forwarded from `EpubReader` iframe) and header Search buttons.
+   - Scope toggle (**This book** / **All books**), `180ms` debounced search, keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), distinct icons (**Book text**, **Highlight**, **Explanation**, **Q&A**).
+   - Extended URL hash parsing to `#doc=<uuid>&section=<n>&highlight=<uuid>` so search hits jump straight to the matching PDF page, EPUB chapter, or MD heading.
+   - Updated `ShortcutsModal` with `Ctrl+K` / `⌘K` (`Search books & notes`).
 
-## Verification Matrix
+## Verification Matrix (Wave 2)
 | Check | Result | Notes |
 | --- | --- | --- |
+| Node 24 built-in `fts5` check | **PASS** | `porter unicode61` verified on Node `v24.12.0` |
 | `npm run lint` (`tsc --noEmit`) | **PASS** | 0 errors |
-| `npm test` (`vitest run`) | **PASS** | 11/11 files, 37/37 tests (incl. `highlightCount` & `GET /api/highlights/recent`) |
-| `npm run build` (`vite build` + `esbuild`) | **PASS** | All 3 variable fonts bundled as `.woff2` in `dist/assets/`; 1 benign `import.meta` CJS warning |
-| Empty Library desktop (`1440×900`) | **PASS** | Warm rag paper canvas, no stale copy, accepts `.txt, .md, .pdf, .epub` |
-| Upload `.md`, `.pdf`, `.epub` | **PASS** | All 3 uploaded (`HTTP 201`) in isolated scratch `DATA_DIR` |
-| EPUB live Text stream + Q&A + highlight lock | **PASS** | Live Gemini stream, Q&A badge `2`, highlight locked onto `"overshoot and oscillation"` with drawer open |
-| EPUB Visual tab (`429` Free Tier) | **PASS** | Calm `"Image generation needs billing enabled"` card |
-| EPUB Dark mode (`Obsidian Reading Room`) | **PASS** | Cohesive dark chrome, chapter text, and drawer; added follow-up `color-scheme` + host bg polish before final build |
-| Populated Library + Status popover | **PASS** | Hero cover + progress, Recent Highlights, shelf, popover (`Node`, models, `Paper/Sepia/Night`) |
-| PDF `Fit width` zoom menu | **PASS** | Single line, single chevron (`svgCount: 1`, `width: 116`, `height: 32`) |
-| Recent Highlights deep link | **PASS** | Opens book + cached drawer directly; **0** extra `POST /api/explain/text` calls |
-| Mobile Library + Bottom Sheet (`390×844`) | **PASS** | Responsive stack + rounded-t-2xl bottom sheet with drag handle & legible tabs |
-| Console & Font Audit | **PASS** | 0 app console errors (1 benign `ResizeObserver loop` warning); all `.woff2` served `200` from `127.0.0.1:3000`; 0 external CDN font requests |
-| Cleanup | **PASS** | Isolated `verify-data` deleted; port `3000` stopped & clear; pre-existing user PDF in `data/uploads/` (`dd20cc9d-6be0-406d-a7dd-6733b9c7ad9d.pdf`) left untouched; `data/assets/` = `0` |
+| `npm test` (`vitest run`) | **PASS** | 15/15 files, 53/53 tests (incl. `server/search.test.ts`, `server/export.test.ts` ZIP, `server/ocr.test.ts`, `SCHEMA_VERSION = 3`) |
+| `npm run build` (`vite build` + `esbuild`) | **PASS** | Clean build (1 benign `import.meta` CJS warning) |
+| Live API search: `"resonance"` (PDF p. 2) | **PASS** | Matched `Wave Dynamics Primer` `section: 2` with structured `snippetParts` |
+| Live API search: `"kalman"` (Q&A message) | **PASS** | Matched both `Estimation Notes` Q&A turns (`kind: 'message'`, `highlightId`) |
+| Live `.zip` study pack inspection | **PASS** | `HTTP 200`, `application/zip`, contains `notes.md` (`./assets/<id>.png`) + exact bundled PNG asset |
+| Live browser: `Ctrl+K` + deep-link to PDF p. 2 | **PASS** | Opened `Wave Dynamics Primer` directly on page 2 (`Chapter Two: Resonance`) |
+| Live browser: Export menu (`.md` & `.zip`) | **PASS** | Both options shown and dismissed cleanly with `Escape` |
+| Live browser: In-reader scope & Q&A deep-link | **PASS** | Defaulted to `This book`, switched to `All books`, clicked `kalman` -> opened `Estimation Notes` + drawer (note: drawer defaults to `Text` tab; `Q&A 2` tab has the Kalman Q&A) |
+| Live browser: Real Gemini OCR on scanned PDF | **PASS** | `POST .../pages/1/ocr` returned `HTTP 200 {"page":1,"text":"[no legible text]","cached":false}`; reload showed cached `Show OCR text` button immediately |
+| Live browser: Mobile `SearchPalette` (`390×844`) | **PASS** | Clean layout, zero horizontal overflow |
+| Live browser: console errors | **PASS** | `0` console errors across entire session |
+| Cleanup | **PASS** | Isolated scratch `verify-data-w2` deleted; port `3012` stopped; pre-existing `data/` untouched |
 
-## Evidence Screenshots (M4.5)
-- Empty Library desktop: captured during M4.5 verification (`step_2_shot_1_library_empty_desktop.png`)
-- EPUB Light reader + drawer + highlight lock: [docs/screenshots/web-reader-light.png](docs/screenshots/web-reader-light.png)
-- EPUB Visual tab (calm `429` card): captured during M4.5 verification (`step_18_shot_1_epub_visual_tab.png`)
-- EPUB Dark reader + drawer: [docs/screenshots/web-reader-dark.png](docs/screenshots/web-reader-dark.png)
-- Populated Library desktop: [docs/screenshots/web-library.png](docs/screenshots/web-library.png)
-- Library System Status popover: captured during M4.5 verification (`step_24_shot_1_library_status_popover.png`)
-- PDF `Fit width` zoom menu: [docs/screenshots/web-pdf-reader.png](docs/screenshots/web-pdf-reader.png)
-- Mobile Library (`390×844`): [docs/screenshots/mobile-library.png](docs/screenshots/mobile-library.png)
-- Mobile EPUB bottom sheet (`390×844`): [docs/screenshots/mobile-reader-sheet.png](docs/screenshots/mobile-reader-sheet.png)
-
-## Open Non-Blockers & Phase 2 Readiness
-- Active `.env.local` Gemini API key is on Free Tier (`limit: 0` on `gemini-3.1-flash-lite-image`); live image generation activates automatically with a billing-enabled key.
+## Open Non-Blockers & Wave 3 Readiness
 - `esbuild` logs 1 benign CJS warning for the unused ESM `import.meta` branch in `getRuntimeDir()`.
 - Node `v24.12.0` prints `ExperimentalWarning: SQLite is an experimental feature` on stderr when importing `node:sqlite`.
-- During rapid layout/iframe changes in Chromium, one benign `"ResizeObserver loop completed with undelivered notifications."` warning may appear.
-- Note: A pre-existing user PDF (`dd20cc9d-6be0-406d-a7dd-6733b9c7ad9d.pdf`) in `data/uploads/` was intentionally preserved untouched by running live verification against an isolated scratch `DATA_DIR`.
-- **Ready for Phase 2 (M5)**: `ExplanationDrawer` now uses a clean tabbed card deck (`Text | Visual | Q&A`) ready for adding a **Video** tab without restructuring reader chrome. Not started and not pushed.
+- Active `.env.local` Gemini API key remains on Free Tier (`limit: 0` on `gemini-3.1-flash-lite-image`; `gemini-3.5-flash-lite` multimodal OCR works live on Free Tier!).
+- **Ready for Wave 3**: M5 Track A (local animated visual explainer / video) not started and branch not pushed.

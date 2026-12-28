@@ -2,8 +2,9 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createDatabase, type DatabaseService } from './db.ts';
+import { createDatabase, SCHEMA_VERSION, type DatabaseService } from './db.ts';
 import { computeSha256 } from './security.ts';
 import { createStorage, StorageError, type StorageService } from './storage.ts';
 
@@ -85,9 +86,32 @@ describe('server/storage + server/db', () => {
       }),
     ).toThrow();
 
-    const updated = db.updateDocumentProgress(id, 3);
+    const updated = db.updateDocumentProgress(id, 3, 0.42);
     expect(updated?.progressSection).toBe(3);
+    expect(updated?.progressPercent).toBeCloseTo(0.42, 4);
     expect(updated?.lastOpenedAt).toBeTruthy();
+
+    // Updating section without progressPercent preserves existing progressPercent.
+    const keptPercent = db.updateDocumentProgress(id, 4);
+    expect(keptPercent?.progressSection).toBe(4);
+    expect(keptPercent?.progressPercent).toBeCloseTo(0.42, 4);
+
+    // touchDocumentOpened updates lastOpenedAt even when progress is untouched.
+    const freshId = crypto.randomUUID();
+    const fresh = db.insertDocument({
+      id: freshId,
+      title: 'Untouched Doc',
+      format: 'txt',
+      storageKey: `uploads/${freshId}.txt`,
+      sha256: computeSha256(Buffer.from('untouched')),
+      byteSize: 9,
+      toc: [],
+    });
+    expect(fresh.lastOpenedAt).toBeNull();
+    const touched = db.touchDocumentOpened(freshId);
+    expect(touched?.lastOpenedAt).toBeTruthy();
+    expect(db.listDocuments()[0]?.id).toBe(freshId);
+    db.deleteDocument(freshId);
 
     // Verify foreign key cascade deletes highlights, explanations, and messages.
     const highlight = db.insertHighlight({
@@ -150,5 +174,56 @@ describe('server/storage + server/db', () => {
     expect(storage.deleteFileIfExists(storageKey)).toBe(true);
     expect(storage.exists(storageKey)).toBe(false);
     expect(storage.deleteFileIfExists(storageKey)).toBe(false);
+  });
+
+  it('tracks PRAGMA user_version and migrates legacy databases idempotently to SCHEMA_VERSION', () => {
+    expect(db.getSchemaVersion()).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBe(3);
+
+    const legacyPath = path.join(tempDir, 'legacy.sqlite');
+    const legacy = new DatabaseSync(legacyPath);
+    const id = crypto.randomUUID();
+    legacy.exec(`
+      CREATE TABLE documents (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        author TEXT,
+        format TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        sha256 TEXT NOT NULL UNIQUE,
+        byte_size INTEGER NOT NULL,
+        page_count INTEGER,
+        toc_json TEXT NOT NULL DEFAULT '[]',
+        progress_section INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        last_opened_at TEXT
+      );
+      INSERT INTO documents (
+        id, title, author, format, storage_key, sha256, byte_size, page_count,
+        toc_json, progress_section, created_at, last_opened_at
+      ) VALUES (
+        '${id}', 'Legacy Book', 'Old Author', 'txt', 'uploads/${id}.txt',
+        'legacysha', 123, NULL, '[]', 2, '2026-01-01T00:00:00.000Z', NULL
+      );
+    `);
+    legacy.close();
+
+    const migrated = createDatabase(legacyPath);
+    expect(migrated.getSchemaVersion()).toBe(SCHEMA_VERSION);
+    const doc = migrated.getDocumentById(id);
+    expect(doc?.title).toBe('Legacy Book');
+    expect(doc?.needsOcr).toBe(false);
+    expect(doc?.progressPercent).toBe(0);
+    expect(doc?.progressSection).toBe(2);
+
+    const updated = migrated.updateDocumentProgress(id, 2, 0.75);
+    expect(updated?.progressPercent).toBeCloseTo(0.75, 4);
+    migrated.close();
+
+    // Re-opening is completely idempotent and preserves migrated data.
+    const reopened = createDatabase(legacyPath);
+    expect(reopened.getSchemaVersion()).toBe(SCHEMA_VERSION);
+    expect(reopened.getDocumentById(id)?.progressPercent).toBeCloseTo(0.75, 4);
+    reopened.close();
   });
 });

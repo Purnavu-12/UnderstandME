@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
-import { ArrowLeft, BookOpen, Download, List, Minus, Moon, Plus, Sun } from 'lucide-react';
+import { ArrowLeft, BookOpen, Keyboard, List, Minus, Moon, Plus, Search, Sun } from 'lucide-react';
 import type { DocumentRecord, ReadingTheme } from '../../shared/types.ts';
 import { usePassageCompanion } from '../hooks/usePassageCompanion.ts';
 import { buildHeadingLineToSectionMap } from '../lib/heading-ids.ts';
@@ -18,7 +18,8 @@ import {
   type HighlightOverlayItem,
 } from '../lib/highlight-overlay.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
-import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ExplanationDrawer, type CompanionTab } from './ExplanationDrawer.tsx';
+import { ExportMenu } from './ExportMenu.tsx';
 import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
@@ -31,9 +32,15 @@ interface TextReaderProps {
   onThemeChange: (theme: ReadingTheme) => void;
   initialHighlightId?: string | null;
   onConsumeInitialHighlight?: () => void;
+  initialSection?: number | null;
+  onConsumeInitialSection?: () => void;
+  initialTab?: CompanionTab | null;
+  onConsumeInitialTab?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
-  onProgressChange: (section: number) => void;
+  onProgressChange: (section: number, progressPercent?: number) => void;
+  onOpenShortcuts?: () => void;
+  onOpenSearch?: () => void;
 }
 
 const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
@@ -61,29 +68,54 @@ export function TextReader({
   onThemeChange,
   initialHighlightId,
   onConsumeInitialHighlight,
+  initialSection,
+  onConsumeInitialSection,
+  initialTab,
+  onConsumeInitialTab,
   aiConfigured,
   onBack,
   onProgressChange,
+  onOpenShortcuts,
+  onOpenSearch,
 }: TextReaderProps) {
   const articleRef = useRef<HTMLElement>(null);
   const overlayHostRef = useRef<HTMLDivElement>(null);
+  const activeSectionRef = useRef<number>(doc.progressSection);
+  const lastSavedRatioRef = useRef<number>(doc.progressPercent ?? 0);
+  const pendingRatioRef = useRef<number | null>(null);
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  const restoredDocIdRef = useRef<string | null>(null);
 
   const [fontSize, setFontSize] = useState<number>(loadFontSize);
   const [showToc, setShowToc] = useState(doc.toc.length > 0);
   const [activeSection, setActiveSection] = useState<number>(doc.progressSection);
-  const [scrollRatio, setScrollRatio] = useState(0);
+  const [scrollRatio, setScrollRatio] = useState(doc.progressPercent ?? 0);
   const [overlays, setOverlays] = useState<HighlightOverlayItem[]>([]);
+
+  activeSectionRef.current = activeSection;
 
   const companion = usePassageCompanion({
     documentId: doc.id,
     initialHighlightId,
     onConsumeInitialHighlight,
+    initialTab,
+    onConsumeInitialTab,
   });
 
   useEffect(() => {
     setActiveSection(doc.progressSection);
     setShowToc(doc.toc.length > 0);
-  }, [doc.id, doc.progressSection, doc.toc.length]);
+    setScrollRatio(doc.progressPercent ?? 0);
+    lastSavedRatioRef.current = doc.progressPercent ?? 0;
+    pendingRatioRef.current = null;
+    restoredDocIdRef.current = null;
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    // Only reset reader UI state when opening a different document
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.id]);
 
   useEffect(() => {
     try {
@@ -93,24 +125,109 @@ export function TextReader({
     }
   }, [fontSize]);
 
-  // Track scroll position for top reading progress hairline
+  const flushPendingScrollProgress = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    const pending = pendingRatioRef.current;
+    if (pending !== null && Math.abs(pending - lastSavedRatioRef.current) >= 0.005) {
+      lastSavedRatioRef.current = pending;
+      pendingRatioRef.current = null;
+      onProgressChange(activeSectionRef.current, pending);
+    } else {
+      pendingRatioRef.current = null;
+    }
+  }, [onProgressChange]);
+
+  // Restore saved scroll position once content is ready
   useEffect(() => {
-    const updateScroll = () => {
+    if (loading || error || !content) return;
+    if (restoredDocIdRef.current === doc.id) return;
+    restoredDocIdRef.current = doc.id;
+
+    if ((doc.progressPercent ?? 0) > 0) {
+      const raf = window.requestAnimationFrame(() => {
+        const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+        if (scrollable > 0) {
+          const targetY = Math.round(scrollable * Math.max(0, Math.min(1, doc.progressPercent)));
+          window.scrollTo({ top: targetY, behavior: 'auto' });
+          setScrollRatio(doc.progressPercent);
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    return undefined;
+  }, [doc.id, doc.progressPercent, loading, error, content]);
+
+  // Deep-link jump to heading section (e.g. from Ctrl+K search)
+  useEffect(() => {
+    if (initialSection == null || loading || error || !content) return;
+    setActiveSection(initialSection);
+    const raf = window.requestAnimationFrame(() => {
+      const heading = window.document.getElementById(`heading-${initialSection}`);
+      if (heading) {
+        heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      onConsumeInitialSection?.();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [initialSection, loading, error, content, onConsumeInitialSection]);
+
+  // Track scroll position for top reading progress hairline + debounced persistence
+  useEffect(() => {
+    if (loading || error || !content) return;
+
+    const scheduleSave = (ratio: number) => {
+      const rounded = Number(ratio.toFixed(4));
+      if (Math.abs(rounded - lastSavedRatioRef.current) < 0.01) return;
+      pendingRatioRef.current = rounded;
+      if (scrollSaveTimerRef.current !== null) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+      }
+      scrollSaveTimerRef.current = window.setTimeout(() => {
+        scrollSaveTimerRef.current = null;
+        if (pendingRatioRef.current !== null) {
+          lastSavedRatioRef.current = pendingRatioRef.current;
+          const toSave = pendingRatioRef.current;
+          pendingRatioRef.current = null;
+          onProgressChange(activeSectionRef.current, toSave);
+        }
+      }, 450);
+    };
+
+    const updateScroll = (isUserScroll: boolean) => {
       const scrollable = document.documentElement.scrollHeight - window.innerHeight;
       if (scrollable <= 0) {
         setScrollRatio(0);
         return;
       }
-      setScrollRatio(Math.max(0, Math.min(1, window.scrollY / scrollable)));
+      const ratio = Math.max(0, Math.min(1, window.scrollY / scrollable));
+      setScrollRatio(ratio);
+      if (isUserScroll) {
+        scheduleSave(ratio);
+      }
     };
-    updateScroll();
-    window.addEventListener('scroll', updateScroll, { passive: true });
-    window.addEventListener('resize', updateScroll);
+
+    const onScroll = () => updateScroll(true);
+    const onResize = () => updateScroll(false);
+
+    updateScroll(false);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onResize);
     return () => {
-      window.removeEventListener('scroll', updateScroll);
-      window.removeEventListener('resize', updateScroll);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onResize);
     };
-  }, [content, fontSize, companion.drawerOpen, showToc]);
+  }, [content, fontSize, companion.drawerOpen, showToc, loading, error, onProgressChange]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSaveTimerRef.current !== null) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+      }
+    };
+  }, []);
 
   const recomputeOverlays = useCallback(() => {
     if (!articleRef.current || !overlayHostRef.current) {
@@ -146,6 +263,10 @@ export function TextReader({
 
   const handleArticleClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('a, button, input, summary, select, textarea, [role="button"]')) {
+        return;
+      }
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
       if (!overlayHostRef.current || overlays.length === 0) return;
@@ -219,6 +340,7 @@ export function TextReader({
             <button
               type="button"
               onClick={() => {
+                flushPendingScrollProgress();
                 companion.abortAll();
                 onBack();
               }}
@@ -287,14 +409,31 @@ export function TextReader({
               </button>
             </div>
 
-            <a
-              href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
-              aria-label="Export Markdown notes"
-              title="Export Markdown study pack"
-              className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
-            >
-              <Download className="h-4 w-4" />
-            </a>
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                aria-label="Search books and notes"
+                title="Search (Ctrl+K)"
+                className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            )}
+
+            <ExportMenu documentId={doc.id} />
+
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                className="reader-icon-btn hidden h-8 w-8 items-center justify-center rounded-lg sm:inline-flex"
+              >
+                <Keyboard className="h-4 w-4" />
+              </button>
+            )}
 
             <div className="mx-1 hidden h-4 w-px bg-[var(--reader-border)] sm:block" aria-hidden="true" />
 
@@ -447,6 +586,8 @@ export function TextReader({
           onAskFollowup={(q) => void companion.askFollowup(q)}
           onStopFollowup={companion.stopFollowup}
           onDeleteHighlight={companion.deleteActiveHighlight}
+          preferredTab={companion.preferredTab}
+          onConsumePreferredTab={companion.consumePreferredTab}
         />
       </div>
 

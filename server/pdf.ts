@@ -4,6 +4,7 @@ import { sanitizeFilenameStem, sanitizeMetadataText } from './security.ts';
 const OCR_SAMPLE_PAGES = 5;
 const OCR_MIN_AVG_CHARS = 25;
 const MAX_TOC_ENTRIES = 200;
+const MAX_PDF_PAGE_TEXT_CHARS = 50_000;
 
 export class PdfParseError extends Error {
   readonly status: number;
@@ -15,12 +16,19 @@ export class PdfParseError extends Error {
   }
 }
 
+export interface PdfExtractedPage {
+  section: number;
+  textContent: string;
+  source: 'pdf';
+}
+
 export interface PdfMetadataResult {
   pageCount: number;
   title: string;
   author: string | null;
   toc: TocEntry[];
   needsOcr: boolean;
+  pages: PdfExtractedPage[];
 }
 
 interface OutlineNodeLike {
@@ -62,17 +70,32 @@ export async function inspectPdfBuffer(
       // Metadata is optional; fall back to filename stem.
     }
 
-    // Sample up to first 5 pages to detect scanned/image-only PDFs.
+    // Extract plain text per page and sample first 5 pages to detect scanned/image-only PDFs.
     const pagesToSample = Math.min(pageCount, OCR_SAMPLE_PAGES);
     let totalChars = 0;
-    for (let pageNum = 1; pageNum <= pagesToSample; pageNum += 1) {
+    const pages: PdfExtractedPage[] = [];
+    for (let pageNum = 1; pageNum <= pageCount; pageNum += 1) {
       const page = await pdf.getPage(pageNum);
       try {
         const textContent = await page.getTextContent();
+        const parts: string[] = [];
         for (const item of textContent.items) {
           if ('str' in item && typeof item.str === 'string') {
-            totalChars += item.str.replace(/\s+/g, '').length;
+            if (pageNum <= pagesToSample) {
+              totalChars += item.str.replace(/\s+/g, '').length;
+            }
+            if (item.str.trim().length > 0) {
+              parts.push(item.str);
+            }
           }
+        }
+        const normalized = parts.join(' ').replace(/\s+/g, ' ').trim();
+        if (normalized.length > 0) {
+          pages.push({
+            section: pageNum,
+            textContent: normalized.slice(0, MAX_PDF_PAGE_TEXT_CHARS),
+            source: 'pdf',
+          });
         }
       } finally {
         page.cleanup();
@@ -135,6 +158,7 @@ export async function inspectPdfBuffer(
       author: metaAuthor,
       toc,
       needsOcr,
+      pages,
     };
   } catch (err) {
     if (err instanceof PdfParseError) {

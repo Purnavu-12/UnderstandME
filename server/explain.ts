@@ -252,7 +252,11 @@ function mimeToExt(rawMime: string | undefined): { mime: string; ext: 'png' | 'j
   return null;
 }
 
-function extractFriendlyAiError(err: unknown, fallback: string): { status: number; message: string } {
+export function extractFriendlyAiError(
+  err: unknown,
+  fallback: string,
+  options?: { includeImageBillingHint?: boolean },
+): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : fallback;
   const errStatus =
     typeof err === 'object' && err !== null && 'status' in err
@@ -281,9 +285,10 @@ function extractFriendlyAiError(err: unknown, fallback: string): { status: numbe
 
   if (isQuotaError) {
     const detail = parsedMessage ? parsedMessage.split('\n')[0] : 'Quota exceeded for this Gemini model.';
-    const billingHint = /limit:\s*0/i.test(raw)
-      ? ' Image generation requires a billing-enabled Gemini API key.'
-      : '';
+    const billingHint =
+      options?.includeImageBillingHint !== false && /limit:\s*0/i.test(raw)
+        ? ' Image generation requires a billing-enabled Gemini API key.'
+        : '';
     return {
       status: 429,
       message: `Gemini API quota exceeded (429): ${detail}${billingHint}`,

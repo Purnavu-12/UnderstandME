@@ -10,6 +10,37 @@ export type ExplanationModality = 'text' | 'image';
 
 export type ExplanationAction = 'explain' | 'visualize' | 'both';
 
+export type DocumentPageSource = 'text' | 'pdf' | 'epub' | 'ocr';
+
+export type SearchResultKind = 'document' | 'highlight' | 'explanation' | 'message';
+
+export interface SearchSnippetPart {
+  text: string;
+  match: boolean;
+}
+
+export interface SearchResultItem {
+  kind: SearchResultKind;
+  documentId: string;
+  documentTitle: string;
+  documentFormat: DocumentFormat;
+  highlightId: string | null;
+  section: number;
+  snippetParts: SearchSnippetPart[];
+  score: number;
+}
+
+export interface SearchResponse {
+  query: string;
+  results: SearchResultItem[];
+}
+
+export interface OcrPageResponse {
+  page: number;
+  text: string | null;
+  cached: boolean;
+}
+
 export interface TocEntry {
   title: string;
   level: number;
@@ -48,6 +79,7 @@ export interface DocumentSummary {
   pageCount: number | null;
   needsOcr: boolean;
   progressSection: number;
+  progressPercent: number;
   highlightCount: number;
   createdAt: string;
   lastOpenedAt: string | null;

@@ -9,13 +9,36 @@ import type {
   SelectionEvent,
   TextLocator,
 } from '../../shared/types.ts';
-import type { DrawerSectionStatus } from '../components/ExplanationDrawer.tsx';
+import type { CompanionTab, DrawerSectionStatus } from '../components/ExplanationDrawer.tsx';
 import { consumeSseStream } from '../lib/sse.ts';
 
 export interface ActiveCompanionContext {
   highlightId: string | null;
   locator: TextLocator;
   surroundingContext: string;
+}
+
+export function findCachedExplanation(
+  highlights: HighlightWithExplanations[],
+  activeContext: ActiveCompanionContext | null,
+  modality: 'text' | 'image',
+  variant: string,
+): ExplanationRecord | null {
+  if (!activeContext) return null;
+  const activeHighlight = activeContext.highlightId
+    ? highlights.find((h) => h.id === activeContext.highlightId)
+    : highlights.find(
+        (h) =>
+          h.section === activeContext.locator.section &&
+          h.exact === activeContext.locator.exact &&
+          h.prefix === activeContext.locator.prefix &&
+          h.suffix === activeContext.locator.suffix,
+      );
+  if (!activeHighlight) return null;
+  return (
+    activeHighlight.explanations.find((e) => e.modality === modality && e.variant === variant) ??
+    null
+  );
 }
 
 const DRAWER_WIDTH_STORAGE_KEY = 'understandme.drawerWidth';
@@ -48,6 +71,8 @@ export interface UsePassageCompanionOptions {
   documentId: string;
   initialHighlightId?: string | null;
   onConsumeInitialHighlight?: () => void;
+  initialTab?: CompanionTab | null;
+  onConsumeInitialTab?: () => void;
   enrichContext?: (selection: SelectionEvent) => Promise<string>;
   onNavigateToHighlightSection?: (section: number) => void;
 }
@@ -56,10 +81,13 @@ export function usePassageCompanion({
   documentId,
   initialHighlightId,
   onConsumeInitialHighlight,
+  initialTab,
+  onConsumeInitialTab,
   enrichContext,
   onNavigateToHighlightSection,
 }: UsePassageCompanionOptions) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [preferredTab, setPreferredTab] = useState<CompanionTab | null>(null);
   const [drawerWidth, setDrawerWidth] = useState<number>(loadDrawerWidth);
   const [popoverSelection, setPopoverSelection] = useState<SelectionEvent | null>(null);
   const [highlights, setHighlights] = useState<HighlightWithExplanations[]>([]);
@@ -120,6 +148,7 @@ export function usePassageCompanion({
     consumedHighlightRef.current = null;
     setPopoverSelection(null);
     setDrawerOpen(false);
+    setPreferredTab(null);
     setActiveContext(null);
     setTextStatus('idle');
     setTextContent('');
@@ -334,10 +363,21 @@ export function usePassageCompanion({
     const match = highlights.find((h) => h.id === initialHighlightId);
     if (match) {
       consumedHighlightRef.current = initialHighlightId;
+      if (initialTab) {
+        setPreferredTab(initialTab);
+        onConsumeInitialTab?.();
+      }
       openSavedHighlight(match);
       onConsumeInitialHighlight?.();
     }
-  }, [initialHighlightId, highlights, openSavedHighlight, onConsumeInitialHighlight]);
+  }, [
+    initialHighlightId,
+    initialTab,
+    highlights,
+    openSavedHighlight,
+    onConsumeInitialHighlight,
+    onConsumeInitialTab,
+  ]);
 
   const triggerActionFromPopover = useCallback(
     (action: ExplanationAction, clearSelection?: () => void) => {
@@ -474,11 +514,18 @@ export function usePassageCompanion({
 
   const closeDrawer = useCallback(() => {
     abortAll();
+    setPreferredTab(null);
     setDrawerOpen(false);
   }, [abortAll]);
 
+  const consumePreferredTab = useCallback(() => {
+    setPreferredTab(null);
+  }, []);
+
   return {
     drawerOpen,
+    preferredTab,
+    consumePreferredTab,
     drawerWidth,
     setDrawerWidth,
     popoverSelection,
@@ -504,11 +551,33 @@ export function usePassageCompanion({
     triggerActionFromPopover,
     handleLevelChange: (next: ExplanationLevel) => {
       setLevel(next);
-      if (activeContext) void runTextExplain(activeContext, next);
+      if (!activeContext) return;
+      const cached = findCachedExplanation(highlights, activeContext, 'text', next);
+      if (cached) {
+        textAbortRef.current?.abort();
+        textAbortRef.current = null;
+        setTextStatus('ready');
+        setTextContent(cached.contentMd || '');
+        setTextCached(true);
+        setTextError(null);
+        return;
+      }
+      void runTextExplain(activeContext, next);
     },
     handleStyleChange: (next: ImageStyle) => {
       setStyle(next);
-      if (activeContext) void runImageExplain(activeContext, next, false);
+      if (!activeContext) return;
+      const cached = findCachedExplanation(highlights, activeContext, 'image', next);
+      if (cached) {
+        imageAbortRef.current?.abort();
+        imageAbortRef.current = null;
+        setImageStatus('ready');
+        setImageRecord(cached);
+        setImageCached(true);
+        setImageError(null);
+        return;
+      }
+      void runImageExplain(activeContext, next, false);
     },
     retryText: () => {
       if (activeContext) void runTextExplain(activeContext, level);

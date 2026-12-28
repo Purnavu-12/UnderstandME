@@ -1,4 +1,8 @@
+import fs from 'fs';
+import path from 'path';
 import type { DocumentRecord, HighlightWithExplanations } from '../shared/types.ts';
+import type { DatabaseService } from './db.ts';
+import type { StorageService } from './storage.ts';
 
 function blockquoteText(text: string): string {
   return text
@@ -27,11 +31,33 @@ export function safeExportFilename(title: string): string {
   return `${slug || 'understandme-document'}-notes.md`;
 }
 
+export function safeZipFilename(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return `${slug || 'understandme-document'}-study-pack.zip`;
+}
+
+export interface FormatStudyPackOptions {
+  exportedAt?: string;
+  assetPathMap?: Map<string, string>;
+}
+
 export function formatStudyPackMarkdown(
   doc: DocumentRecord,
   highlights: HighlightWithExplanations[],
-  exportedAt = new Date().toISOString(),
+  optionsOrExportedAt?: string | FormatStudyPackOptions,
 ): string {
+  const exportedAt =
+    typeof optionsOrExportedAt === 'string'
+      ? optionsOrExportedAt
+      : (optionsOrExportedAt?.exportedAt ?? new Date().toISOString());
+  const assetPathMap =
+    typeof optionsOrExportedAt === 'object' && optionsOrExportedAt !== null
+      ? optionsOrExportedAt.assetPathMap
+      : undefined;
   const lines: string[] = [];
 
   lines.push(`# ${doc.title} — Study Pack`);
@@ -98,7 +124,8 @@ export function formatStudyPackMarkdown(
         lines.push('');
         if (img.assetUrl) {
           const alt = (img.contentMd || img.caption || 'Visual explanation').replace(/[\[\]]/g, '');
-          lines.push(`![${alt}](${img.assetUrl})`);
+          const resolvedUrl = assetPathMap?.get(img.id) ?? img.assetUrl;
+          lines.push(`![${alt}](${resolvedUrl})`);
           lines.push('');
         }
         if (img.caption) {
@@ -113,4 +140,46 @@ export function formatStudyPackMarkdown(
   }
 
   return lines.join('\n').trimEnd() + '\n';
+}
+
+export async function buildStudyPackZipBuffer(
+  doc: DocumentRecord,
+  highlights: HighlightWithExplanations[],
+  db: DatabaseService,
+  storage: StorageService,
+  exportedAt = new Date().toISOString(),
+): Promise<Buffer> {
+  const zipJs = await import('@zip.js/zip.js');
+  zipJs.configure({ useWebWorkers: false });
+
+  const assetPathMap = new Map<string, string>();
+  const assetsToBundle: Array<{ archivePath: string; bytes: Uint8Array }> = [];
+
+  for (const h of highlights) {
+    for (const exp of h.explanations) {
+      if (exp.modality !== 'image' || !exp.assetUrl) continue;
+      if (assetPathMap.has(exp.id)) continue;
+      const stored = db.getExplanationById(exp.id);
+      if (!stored?.assetKey || !storage.exists(stored.assetKey)) continue;
+
+      const rawExt = path.extname(stored.assetKey).toLowerCase() || '.png';
+      const ext = ['.png', '.jpg', '.jpeg', '.webp'].includes(rawExt) ? rawExt : '.png';
+      const archivePath = `assets/${exp.id}${ext}`;
+      const absPath = storage.resolveSafePath(stored.assetKey);
+      const bytes = Uint8Array.from(fs.readFileSync(absPath));
+
+      assetPathMap.set(exp.id, `./${archivePath}`);
+      assetsToBundle.push({ archivePath, bytes });
+    }
+  }
+
+  const markdown = formatStudyPackMarkdown(doc, highlights, { exportedAt, assetPathMap });
+
+  const writer = new zipJs.ZipWriter(new zipJs.Uint8ArrayWriter());
+  await writer.add('notes.md', new zipJs.TextReader(markdown));
+  for (const asset of assetsToBundle) {
+    await writer.add(asset.archivePath, new zipJs.Uint8ArrayReader(asset.bytes));
+  }
+  const zipBytes = await writer.close();
+  return Buffer.from(zipBytes);
 }

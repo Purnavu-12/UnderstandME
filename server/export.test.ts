@@ -25,6 +25,7 @@ describe('server/export', () => {
       needsOcr: false,
       toc: [{ title: 'Chapter One: Feedback', level: 1, section: 0 }],
       progressSection: 0,
+      progressPercent: 0,
       highlightCount: 2,
       createdAt: '2026-01-01T00:00:00.000Z',
       lastOpenedAt: null,
@@ -175,6 +176,83 @@ describe('server/export', () => {
       const body = await res.text();
       expect(body).toContain('> test phrase');
       expect(body).toContain('Simple explanation text.');
+    });
+
+    it('exports portable ZIP study pack with notes.md and bundled assets', async () => {
+      expect((await fetch(`${baseUrl}/api/documents/not-a-uuid/export.zip`)).status).toBe(400);
+      expect((await fetch(`${baseUrl}/api/documents/${crypto.randomUUID()}/export.zip`)).status).toBe(404);
+
+      const id = crypto.randomUUID();
+      const pngBytes = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      ]);
+      const assetKey = storage.writeFileAtomic('assets', `${crypto.randomUUID()}.png`, pngBytes);
+
+      db.insertDocument({
+        id,
+        title: 'ZIP Test Book',
+        format: 'md',
+        storageKey: `uploads/${id}.md`,
+        sha256: 'zipdeadbeef',
+        byteSize: 20,
+        toc: [],
+      });
+      const h = db.insertHighlight({
+        documentId: id,
+        section: 0,
+        exact: 'feedback diagram phrase',
+        prefix: '',
+        suffix: '',
+        surroundingContext: 'feedback diagram phrase context',
+      });
+      const imgExp = db.insertExplanation({
+        highlightId: h.id,
+        cacheKey: 'ck-zip-img-1',
+        modality: 'image',
+        variant: 'diagram',
+        promptVersion: 'v1',
+        contentMd: 'Diagram alt text',
+        caption: 'Feedback loop schematic.',
+        assetKey,
+        visualPrompt: 'minimal diagram',
+        modelUsed: 'gemini-3.1-flash-lite-image',
+      });
+
+      const res = await fetch(`${baseUrl}/api/documents/${id}/export.zip`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('application/zip');
+      expect(res.headers.get('content-disposition')).toBe(
+        'attachment; filename="zip-test-book-study-pack.zip"',
+      );
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+
+      const zipBytes = new Uint8Array(await res.arrayBuffer());
+      const zipJs = await import('@zip.js/zip.js');
+      zipJs.configure({ useWebWorkers: false });
+      const reader = new zipJs.ZipReader(new zipJs.Uint8ArrayReader(zipBytes));
+      try {
+        const entries = await reader.getEntries();
+        const names = entries.map((e) => e.filename).sort();
+        expect(names).toEqual([`assets/${imgExp.id}.png`, 'notes.md']);
+
+        const notesEntry = entries.find((e) => e.filename === 'notes.md');
+        if (!notesEntry || notesEntry.directory || typeof notesEntry.getData !== 'function') {
+          throw new Error('Missing notes.md file entry');
+        }
+        const notesText = await notesEntry.getData(new zipJs.TextWriter());
+        expect(notesText).toContain(`![Diagram alt text](./assets/${imgExp.id}.png)`);
+        expect(notesText).not.toContain(`/api/assets/${imgExp.id}`);
+
+        const assetEntry = entries.find((e) => e.filename === `assets/${imgExp.id}.png`);
+        if (!assetEntry || assetEntry.directory || typeof assetEntry.getData !== 'function') {
+          throw new Error('Missing bundled asset file entry');
+        }
+        const extractedBytes = await assetEntry.getData(new zipJs.Uint8ArrayWriter());
+        expect(Buffer.from(extractedBytes).equals(pngBytes)).toBe(true);
+      } finally {
+        await reader.close();
+      }
     });
   });
 });

@@ -5,6 +5,7 @@ import { sanitizeFilenameStem, sanitizeMetadataText } from './security.ts';
 const MAX_EPUB_ENTRIES = 5000;
 const MAX_EPUB_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
 const MAX_TOC_ENTRIES = 200;
+const MAX_EPUB_CHAPTER_TEXT_CHARS = 100_000;
 
 export class EpubParseError extends Error {
   readonly status: number;
@@ -16,11 +17,18 @@ export class EpubParseError extends Error {
   }
 }
 
+export interface EpubExtractedPage {
+  section: number;
+  textContent: string;
+  source: 'epub';
+}
+
 export interface EpubMetadataResult {
   pageCount: number; // spine item count
   title: string;
   author: string | null;
   toc: TocEntry[];
+  pages: EpubExtractedPage[];
 }
 
 function decodeXmlEntities(raw: string): string {
@@ -35,7 +43,10 @@ function decodeXmlEntities(raw: string): string {
 }
 
 function stripTags(raw: string): string {
-  return decodeXmlEntities(raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  const withoutBlocks = raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
+  return decodeXmlEntities(withoutBlocks.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
 }
 
 function normalizeArchivePath(rawPath: string): string {
@@ -317,11 +328,27 @@ export async function inspectEpubBuffer(
       }
     }
 
+    const pages: EpubExtractedPage[] = [];
+    for (let idx = 0; idx < spinePaths.length; idx += 1) {
+      const chapterHtml = await readTextEntry(spinePaths[idx]);
+      if (!chapterHtml) continue;
+      const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(chapterHtml);
+      const plain = stripTags(bodyMatch ? bodyMatch[1] : chapterHtml);
+      if (plain.length > 0) {
+        pages.push({
+          section: idx,
+          textContent: plain.slice(0, MAX_EPUB_CHAPTER_TEXT_CHARS),
+          source: 'epub',
+        });
+      }
+    }
+
     return {
       pageCount: spinePaths.length,
       title,
       author,
       toc,
+      pages,
     };
   } catch (err) {
     if (err instanceof EpubParseError) {

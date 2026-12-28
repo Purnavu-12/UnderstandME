@@ -11,13 +11,16 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   Database,
   FileText,
   HardDrive,
   Highlighter,
   Image as ImageIcon,
+  Keyboard,
   Moon,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -46,7 +49,29 @@ interface LibraryViewProps {
   onThemeChange: (theme: ReadingTheme) => void;
   onUpload: (file: File) => Promise<UploadDocumentResponse>;
   onOpen: (documentId: string, highlightId?: string) => void;
+  onUpdate: (documentId: string, updates: { title?: string; author?: string | null }) => Promise<void>;
   onDelete: (documentId: string) => Promise<void>;
+  onOpenShortcuts?: () => void;
+  onOpenSearch?: () => void;
+}
+
+type ShelfFilter = 'all' | 'in_progress' | 'unread' | 'pdf' | 'epub' | 'text' | 'notes';
+type ShelfSort = 'recent' | 'title' | 'notes';
+
+const FILTER_CHIPS: Array<{ id: ShelfFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'in_progress', label: 'In progress' },
+  { id: 'unread', label: 'Unread' },
+  { id: 'pdf', label: 'PDF' },
+  { id: 'epub', label: 'EPUB' },
+  { id: 'text', label: 'TXT / MD' },
+  { id: 'notes', label: 'With notes' },
+];
+
+function isDocInProgress(doc: DocumentSummary): boolean {
+  if (doc.lastOpenedAt) return true;
+  if ((doc.progressPercent ?? 0) > 0) return true;
+  return doc.format === 'pdf' ? doc.progressSection > 1 : doc.progressSection > 0;
 }
 
 type UploadNotice =
@@ -91,7 +116,10 @@ export function LibraryView({
   onThemeChange,
   onUpload,
   onOpen,
+  onUpdate,
   onDelete,
+  onOpenShortcuts,
+  onOpenSearch,
 }: LibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLDivElement>(null);
@@ -101,9 +129,15 @@ export function LibraryView({
   const [isUploading, setIsUploading] = useState(false);
   const [notice, setNotice] = useState<UploadNotice | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<ShelfFilter>('all');
+  const [sortBy, setSortBy] = useState<ShelfSort>('recent');
   const [statusOpen, setStatusOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editAuthor, setEditAuthor] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const showSetupBanner = health !== null && !health.aiConfigured;
   const allSystemsReady = Boolean(health?.aiConfigured && health?.dbReady && health?.storageReady);
@@ -228,22 +262,85 @@ export function LibraryView({
     }
   }
 
+  function startEdit(doc: DocumentSummary) {
+    setConfirmDeleteId(null);
+    setEditingDocId(doc.id);
+    setEditTitle(doc.title);
+    setEditAuthor(doc.author ?? '');
+  }
+
+  function cancelEdit() {
+    setEditingDocId(null);
+    setEditTitle('');
+    setEditAuthor('');
+  }
+
+  async function saveEdit(id: string) {
+    const trimmedTitle = editTitle.trim();
+    if (!trimmedTitle) {
+      setNotice({ kind: 'error', message: 'Title cannot be empty.' });
+      return;
+    }
+    setSavingEdit(true);
+    setNotice(null);
+    try {
+      const trimmedAuthor = editAuthor.trim();
+      await onUpdate(id, {
+        title: trimmedTitle,
+        author: trimmedAuthor.length > 0 ? trimmedAuthor : null,
+      });
+      setEditingDocId(null);
+      setNotice({ kind: 'success', message: `Renamed to "${trimmedTitle}".` });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to update metadata.',
+      });
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isDefaultView = !normalizedQuery && activeFilter === 'all' && sortBy === 'recent';
+
   const filteredDocuments = useMemo(() => {
-    if (!normalizedQuery) return documents;
-    return documents.filter(
-      (doc) =>
-        doc.title.toLowerCase().includes(normalizedQuery) ||
-        doc.format.toLowerCase().includes(normalizedQuery) ||
-        (doc.author && doc.author.toLowerCase().includes(normalizedQuery)),
-    );
-  }, [documents, normalizedQuery]);
+    const list = documents.filter((doc) => {
+      if (normalizedQuery) {
+        const matchesQuery =
+          doc.title.toLowerCase().includes(normalizedQuery) ||
+          doc.format.toLowerCase().includes(normalizedQuery) ||
+          (doc.author && doc.author.toLowerCase().includes(normalizedQuery));
+        if (!matchesQuery) return false;
+      }
+      if (activeFilter === 'in_progress') return isDocInProgress(doc);
+      if (activeFilter === 'unread') return !isDocInProgress(doc);
+      if (activeFilter === 'pdf') return doc.format === 'pdf';
+      if (activeFilter === 'epub') return doc.format === 'epub';
+      if (activeFilter === 'text') return doc.format === 'txt' || doc.format === 'md';
+      if (activeFilter === 'notes') return doc.highlightCount > 0;
+      return true;
+    });
+
+    if (sortBy === 'title') {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    if (sortBy === 'notes') {
+      return [...list].sort((a, b) => {
+        if (b.highlightCount !== a.highlightCount) {
+          return b.highlightCount - a.highlightCount;
+        }
+        const aTime = a.lastOpenedAt || a.createdAt;
+        const bTime = b.lastOpenedAt || b.createdAt;
+        return bTime.localeCompare(aTime);
+      });
+    }
+    return list;
+  }, [documents, normalizedQuery, activeFilter, sortBy]);
 
   // Hero is most recently opened or latest added document (already sorted by backend)
-  const heroDoc = !normalizedQuery && documents.length > 0 ? documents[0] : null;
-  const shelfDocs = heroDoc
-    ? documents.slice(1)
-    : filteredDocuments;
+  const heroDoc = isDefaultView && documents.length > 0 ? documents[0] : null;
+  const shelfDocs = heroDoc ? documents.slice(1) : filteredDocuments;
 
   const totalHighlights = useMemo(
     () => documents.reduce((sum, d) => sum + (d.highlightCount || 0), 0),
@@ -448,6 +545,34 @@ export function LibraryView({
                 )}
               </AnimatePresence>
             </div>
+
+            {onOpenSearch && documents.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                aria-label="Search books and notes"
+                title="Search books & notes (Ctrl+K)"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--line-border)] bg-[var(--surface-card)]/75 px-2.5 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--text-muted)]/60 hover:text-[var(--text-ink)]"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Search</span>
+                <kbd className="hidden rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[9.5px] lg:inline">
+                  Ctrl+K
+                </kbd>
+              </button>
+            )}
+
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                className="hidden h-8 w-8 items-center justify-center rounded-lg border border-[var(--line-border)] bg-[var(--surface-card)]/75 text-[var(--text-muted)] hover:border-[var(--text-muted)]/60 hover:text-[var(--text-ink)] sm:inline-flex"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -678,17 +803,82 @@ export function LibraryView({
                         )}
                       </div>
 
-                      <h2 className="mt-4 font-serif text-2xl font-semibold leading-tight tracking-[-0.02em] sm:text-3xl">
-                        <button
-                          type="button"
-                          onClick={() => onOpen(heroDoc.id)}
-                          className="text-left hover:underline decoration-[var(--brand-accent)] decoration-2 underline-offset-4"
+                      {editingDocId === heroDoc.id ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void saveEdit(heroDoc.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              cancelEdit();
+                            }
+                          }}
+                          className="mt-4 max-w-md space-y-2.5"
                         >
-                          {heroDoc.title}
-                        </button>
-                      </h2>
-                      {heroDoc.author && (
-                        <p className="mt-1.5 text-sm text-[var(--text-muted)]">{heroDoc.author}</p>
+                          <input
+                            type="text"
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            aria-label="Document title"
+                            placeholder="Title"
+                            autoFocus
+                            className="h-9 w-full rounded-lg border border-[var(--line-border)] bg-[var(--surface-canvas)] px-3 font-serif text-lg font-medium text-[var(--text-ink)] focus:border-[var(--text-ink)] focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={editAuthor}
+                            onChange={(e) => setEditAuthor(e.target.value)}
+                            aria-label="Document author"
+                            placeholder="Author (optional)"
+                            className="h-8 w-full rounded-lg border border-[var(--line-border)] bg-[var(--surface-canvas)] px-3 text-xs text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-ink)] focus:outline-none"
+                          />
+                          <div className="flex items-center gap-2 pt-0.5">
+                            <button
+                              type="submit"
+                              disabled={savingEdit}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--text-ink)] px-3.5 text-xs font-semibold text-[var(--surface-canvas)] hover:opacity-90 disabled:opacity-50"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>{savingEdit ? 'Saving…' : 'Save'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={cancelEdit}
+                              className="h-8 rounded-lg border border-[var(--line-border)] px-3 text-xs text-[var(--text-muted)] hover:text-[var(--text-ink)]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          <div className="mt-4 flex items-start justify-between gap-2">
+                            <h2 className="font-serif text-2xl font-semibold leading-tight tracking-[-0.02em] sm:text-3xl">
+                              <button
+                                type="button"
+                                onClick={() => onOpen(heroDoc.id)}
+                                className="text-left hover:underline decoration-[var(--brand-accent)] decoration-2 underline-offset-4"
+                              >
+                                {heroDoc.title}
+                              </button>
+                            </h2>
+                            <button
+                              type="button"
+                              onClick={() => startEdit(heroDoc)}
+                              aria-label={`Edit ${heroDoc.title}`}
+                              title="Rename or edit author"
+                              className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-ink)]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          {heroDoc.author && (
+                            <p className="mt-1.5 text-sm text-[var(--text-muted)]">{heroDoc.author}</p>
+                          )}
+                        </>
                       )}
                       <p className="mt-2 text-xs text-[var(--text-muted)]">
                         {formatBytes(heroDoc.byteSize)}
@@ -736,8 +926,8 @@ export function LibraryView({
               </motion.section>
             )}
 
-            {/* Recent Highlights strip (only when present and not searching) */}
-            {!normalizedQuery && recentHighlights.length > 0 && (
+            {/* Recent Highlights strip (only in default reading desk view) */}
+            {isDefaultView && recentHighlights.length > 0 && (
               <motion.section
                 aria-label="Recent highlights"
                 initial={{ opacity: 0, y: 12 }}
@@ -800,31 +990,80 @@ export function LibraryView({
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.32, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
             >
-              <div className="mb-4 flex items-center justify-between">
-                <h2 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-muted)]">
-                  {normalizedQuery
-                    ? `Matches (${filteredDocuments.length})`
-                    : heroDoc
-                      ? `Your Shelf (${shelfDocs.length})`
-                      : `Your Shelf (${documents.length})`}
-                </h2>
+              <div className="mb-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-muted)]">
+                    {!isDefaultView
+                      ? `Matches (${filteredDocuments.length})`
+                      : heroDoc
+                        ? `Your Shelf (${shelfDocs.length})`
+                        : `Your Shelf (${documents.length})`}
+                  </h2>
+
+                  <div className="flex items-center gap-1.5">
+                    <label htmlFor="shelf-sort" className="text-[11px] text-[var(--text-muted)]">
+                      Sort
+                    </label>
+                    <select
+                      id="shelf-sort"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as ShelfSort)}
+                      className="h-7 rounded-lg border border-[var(--line-border)] bg-[var(--surface-card)] px-2 text-[11px] font-medium text-[var(--text-ink)] focus:border-[var(--text-ink)] focus:outline-none"
+                    >
+                      <option value="recent">Recent</option>
+                      <option value="title">Title</option>
+                      <option value="notes">Most notes</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Compact filter chips */}
+                <div
+                  role="tablist"
+                  aria-label="Filter library"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {FILTER_CHIPS.map((chip) => {
+                    const active = activeFilter === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setActiveFilter(chip.id)}
+                        className={`h-7 rounded-full px-3 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-[var(--text-ink)] text-[var(--surface-canvas)]'
+                            : 'border border-[var(--line-border)] bg-[var(--surface-card)]/70 text-[var(--text-muted)] hover:border-[var(--text-muted)]/60 hover:text-[var(--text-ink)]'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {shelfDocs.length === 0 ? (
                 <div className="editorial-card rounded-xl p-8 text-center">
                   <FileText className="mx-auto h-5 w-5 text-[var(--text-muted)]" />
                   <p className="mt-2.5 text-sm font-medium">
-                    {normalizedQuery
-                      ? `No volumes match "${searchQuery}".`
+                    {!isDefaultView
+                      ? 'No volumes match your current search or filter.'
                       : 'All of your reading is front and center above.'}
                   </p>
-                  {normalizedQuery ? (
+                  {!isDefaultView ? (
                     <button
                       type="button"
-                      onClick={() => setSearchQuery('')}
+                      onClick={() => {
+                        setSearchQuery('');
+                        setActiveFilter('all');
+                        setSortBy('recent');
+                      }}
                       className="mt-3 text-xs font-semibold underline decoration-[var(--brand-accent)] underline-offset-4"
                     >
-                      Clear search
+                      Reset filters
                     </button>
                   ) : (
                     <button
@@ -842,6 +1081,7 @@ export function LibraryView({
                     const progress = computeReadingProgress(doc);
                     const isConfirming = confirmDeleteId === doc.id;
                     const isDeleting = deletingId === doc.id;
+                    const isEditing = editingDocId === doc.id;
 
                     return (
                       <article
@@ -864,69 +1104,139 @@ export function LibraryView({
                         </button>
 
                         <div className="flex flex-1 flex-col justify-between p-3.5">
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => onOpen(doc.id)}
-                              className="line-clamp-2 text-left font-serif text-[15px] font-semibold leading-snug text-[var(--text-ink)] hover:underline decoration-[var(--brand-accent)] decoration-2 underline-offset-2"
+                          {isEditing ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void saveEdit(doc.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.stopPropagation();
+                                  cancelEdit();
+                                }
+                              }}
+                              className="space-y-2"
                             >
-                              {doc.title}
-                            </button>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                              <span className="font-mono text-[9.5px] font-semibold uppercase">
-                                {doc.format}
-                              </span>
-                              {formatUnitCount(doc) && <span>· {formatUnitCount(doc)}</span>}
-                              {doc.highlightCount > 0 && (
-                                <span className="inline-flex items-center gap-0.5">
-                                  · <Highlighter className="h-2.5 w-2.5" /> {doc.highlightCount}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="mt-3">
-                            {/* Thin progress bar */}
-                            <div className="mb-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
-                              <div
-                                className="h-full rounded-full bg-[var(--brand-accent)]"
-                                style={{ width: `${Math.max(progress.ratio * 100, doc.lastOpenedAt ? 5 : 0)}%` }}
+                              <input
+                                type="text"
+                                value={editTitle}
+                                onChange={(e) => setEditTitle(e.target.value)}
+                                aria-label="Document title"
+                                placeholder="Title"
+                                autoFocus
+                                className="h-7 w-full rounded-md border border-[var(--line-border)] bg-[var(--surface-canvas)] px-2 text-xs font-medium text-[var(--text-ink)] focus:border-[var(--text-ink)] focus:outline-none"
                               />
-                            </div>
-
-                            {isConfirming ? (
-                              <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={editAuthor}
+                                onChange={(e) => setEditAuthor(e.target.value)}
+                                aria-label="Document author"
+                                placeholder="Author (optional)"
+                                className="h-7 w-full rounded-md border border-[var(--line-border)] bg-[var(--surface-canvas)] px-2 text-[11px] text-[var(--text-ink)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-ink)] focus:outline-none"
+                              />
+                              <div className="flex items-center gap-1.5 pt-0.5">
                                 <button
-                                  type="button"
-                                  disabled={isDeleting}
-                                  onClick={() => void handleConfirmDelete(doc.id)}
-                                  className="flex-1 rounded-md bg-red-600 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                                  type="submit"
+                                  disabled={savingEdit}
+                                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--text-ink)] py-1 text-[11px] font-semibold text-[var(--surface-canvas)] hover:opacity-90 disabled:opacity-50"
                                 >
-                                  {isDeleting ? 'Removing…' : 'Confirm'}
+                                  <Check className="h-3 w-3" />
+                                  <span>{savingEdit ? 'Saving…' : 'Save'}</span>
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={isDeleting}
-                                  onClick={() => setConfirmDeleteId(null)}
+                                  disabled={savingEdit}
+                                  onClick={cancelEdit}
                                   className="rounded-md border border-[var(--line-border)] px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)]"
                                 >
                                   Cancel
                                 </button>
                               </div>
-                            ) : (
-                              <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                                <span>{progress.label}</span>
+                            </form>
+                          ) : (
+                            <>
+                              <div>
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteId(doc.id)}
-                                  aria-label={`Delete ${doc.title}`}
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-70 hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                                  onClick={() => onOpen(doc.id)}
+                                  className="line-clamp-2 text-left font-serif text-[15px] font-semibold leading-snug text-[var(--text-ink)] hover:underline decoration-[var(--brand-accent)] decoration-2 underline-offset-2"
                                 >
-                                  <Trash2 className="h-3 w-3" />
+                                  {doc.title}
                                 </button>
+                                {doc.author && (
+                                  <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                                    {doc.author}
+                                  </p>
+                                )}
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                                  <span className="font-mono text-[9.5px] font-semibold uppercase">
+                                    {doc.format}
+                                  </span>
+                                  {formatUnitCount(doc) && <span>· {formatUnitCount(doc)}</span>}
+                                  {doc.highlightCount > 0 && (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      · <Highlighter className="h-2.5 w-2.5" /> {doc.highlightCount}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                            )}
-                          </div>
+
+                              <div className="mt-3">
+                                {/* Thin progress bar */}
+                                <div className="mb-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                                  <div
+                                    className="h-full rounded-full bg-[var(--brand-accent)]"
+                                    style={{ width: `${Math.max(progress.ratio * 100, doc.lastOpenedAt ? 5 : 0)}%` }}
+                                  />
+                                </div>
+
+                                {isConfirming ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isDeleting}
+                                      onClick={() => void handleConfirmDelete(doc.id)}
+                                      className="flex-1 rounded-md bg-red-600 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                                    >
+                                      {isDeleting ? 'Removing…' : 'Confirm'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isDeleting}
+                                      onClick={() => setConfirmDeleteId(null)}
+                                      className="rounded-md border border-[var(--line-border)] px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                                    <span>{progress.label}</span>
+                                    <div className="flex items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => startEdit(doc)}
+                                        aria-label={`Edit ${doc.title}`}
+                                        title="Rename or edit author"
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-70 hover:bg-[var(--surface-subtle)] hover:text-[var(--text-ink)] hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(doc.id)}
+                                        aria-label={`Delete ${doc.title}`}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-70 hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </>
+                          )}
                         </div>
                       </article>
                     );

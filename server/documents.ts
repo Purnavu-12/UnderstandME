@@ -5,11 +5,18 @@ import { z } from 'zod';
 import { MAX_UPLOAD_BYTES, type DocumentFormat, type TocEntry } from '../shared/types.ts';
 import type { DatabaseService } from './db.ts';
 import { EpubParseError, inspectEpubBuffer } from './epub.ts';
-import { formatStudyPackMarkdown, safeExportFilename } from './export.ts';
+import {
+  buildStudyPackZipBuffer,
+  formatStudyPackMarkdown,
+  safeExportFilename,
+  safeZipFilename,
+} from './export.ts';
 import { inspectPdfBuffer, PdfParseError } from './pdf.ts';
+import { splitTextIntoSearchPages, type ExtractedDocumentPage } from './search.ts';
 import {
   isValidUuid,
   resolveSupportedUploadFormat,
+  sanitizeMetadataText,
   UploadValidationError,
   validateEpubUpload,
   validatePdfUpload,
@@ -19,7 +26,17 @@ import type { StorageService } from './storage.ts';
 
 const progressSchema = z.object({
   section: z.number().int().min(0).max(1_000_000),
+  progressPercent: z.number().finite().min(0).max(1).optional(),
 });
+
+const metadataUpdateSchema = z
+  .object({
+    title: z.string().trim().min(1, 'Title cannot be empty.').max(160).optional(),
+    author: z.union([z.string().trim().max(160), z.null()]).optional(),
+  })
+  .refine((value) => value.title !== undefined || value.author !== undefined, {
+    message: 'Provide at least one field to update (title or author).',
+  });
 
 export function createDocumentsRouter(db: DatabaseService, storage: StorageService): express.Router {
   const router = express.Router();
@@ -67,6 +84,7 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
     let pageCount: number | null = null;
     let needsOcr = false;
     let toc: TocEntry[] = [];
+    let searchPages: ExtractedDocumentPage[] = [];
 
     try {
       format = resolveSupportedUploadFormat(file.originalname);
@@ -88,6 +106,7 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
         pageCount = parsed.pageCount;
         needsOcr = parsed.needsOcr;
         toc = parsed.toc;
+        searchPages = parsed.pages;
       } else if (format === 'epub') {
         const precheck = validateEpubUpload(file.originalname, file.buffer);
         sha256 = precheck.sha256;
@@ -105,12 +124,14 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
         pageCount = parsed.pageCount;
         needsOcr = false;
         toc = parsed.toc;
+        searchPages = parsed.pages;
       } else {
         const validated = validateTextUpload(file.originalname, file.buffer);
         sha256 = validated.sha256;
         byteSize = validated.byteSize;
         title = validated.title;
         toc = validated.toc;
+        searchPages = splitTextIntoSearchPages(format, validated.text);
 
         const existingText = db.getDocumentBySha256(sha256);
         if (existingText) {
@@ -150,6 +171,14 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
         toc,
       });
 
+      if (searchPages.length > 0) {
+        try {
+          db.upsertDocumentPages(id, searchPages);
+        } catch (indexErr) {
+          console.error('Search indexing error on upload:', id, indexErr);
+        }
+      }
+
       res.status(201).json({
         document,
         deduplicated: false,
@@ -186,13 +215,52 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       return;
     }
 
-    const document = db.getDocumentById(id);
+    const skipTouch = req.query.touch === '0' || req.query.touch === 'false';
+    const document = skipTouch ? db.getDocumentById(id) : db.touchDocumentOpened(id);
     if (!document) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
 
     res.json({ document });
+  });
+
+  router.patch('/:id', (req, res) => {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      res.status(400).json({ error: 'Invalid document id.' });
+      return;
+    }
+
+    const parsed = metadataUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid metadata update payload.',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+
+    const updates: { title?: string; author?: string | null } = {};
+    if (parsed.data.title !== undefined) {
+      const cleanedTitle = sanitizeMetadataText(parsed.data.title);
+      if (!cleanedTitle) {
+        res.status(400).json({ error: 'Title cannot be empty.' });
+        return;
+      }
+      updates.title = cleanedTitle;
+    }
+    if (parsed.data.author !== undefined) {
+      updates.author = parsed.data.author === null ? null : sanitizeMetadataText(parsed.data.author);
+    }
+
+    const updated = db.updateDocumentMetadata(id, updates);
+    if (!updated) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    res.json({ document: updated });
   });
 
   router.get('/:id/highlights', (req, res) => {
@@ -232,6 +300,34 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.status(200).send(markdown);
+  });
+
+  router.get('/:id/export.zip', async (req, res) => {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      res.status(400).json({ error: 'Invalid document id.' });
+      return;
+    }
+
+    const document = db.getDocumentById(id);
+    if (!document) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    try {
+      const highlights = db.listHighlightsForDocument(id);
+      const zipBuffer = await buildStudyPackZipBuffer(document, highlights, db, storage);
+      const filename = safeZipFilename(document.title);
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(zipBuffer);
+    } catch (err) {
+      console.error('ZIP export error:', id, err);
+      res.status(500).json({ error: 'Failed to create ZIP study pack.' });
+    }
   });
 
   router.get('/:id/file', (req, res) => {
@@ -314,7 +410,7 @@ export function createDocumentsRouter(db: DatabaseService, storage: StorageServi
       nextSection = Math.min(Math.max(0, nextSection), existing.pageCount - 1);
     }
 
-    const updated = db.updateDocumentProgress(id, nextSection);
+    const updated = db.updateDocumentProgress(id, nextSection, parsed.data.progressPercent);
     res.json({ document: updated });
   });
 
