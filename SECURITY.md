@@ -10,9 +10,7 @@
 
 If you discover a security vulnerability in **UnderstandME**, please **do not** disclose it in a public GitHub issue or pull request.
 
-Instead:
-- Use **GitHub Private Vulnerability Reporting** (`Security` tab → `Report a vulnerability`) on the repository, **or**
-- Contact the maintainer privately at **[security-contact@example.com — replace before publishing]**.
+Instead, please use **GitHub Private Vulnerability Reporting** (`Security` tab → `Report a vulnerability`) on the repository.
 
 Please include:
 1. A concise description of the issue and its potential impact.
