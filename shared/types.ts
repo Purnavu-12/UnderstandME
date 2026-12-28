@@ -48,8 +48,22 @@ export interface DocumentSummary {
   pageCount: number | null;
   needsOcr: boolean;
   progressSection: number;
+  highlightCount: number;
   createdAt: string;
   lastOpenedAt: string | null;
+}
+
+export interface RecentHighlightSummary {
+  id: string;
+  documentId: string;
+  documentTitle: string;
+  documentFormat: DocumentFormat;
+  section: number;
+  exact: string;
+  snippet: string;
+  hasText: boolean;
+  hasImage: boolean;
+  createdAt: string;
 }
 
 export interface DocumentRecord extends DocumentSummary {

@@ -35,10 +35,15 @@ import {
 import { pdfjsLib } from '../lib/pdf-worker.ts';
 import { extractSelectionEvent } from '../lib/selection.ts';
 import { ExplanationDrawer } from './ExplanationDrawer.tsx';
+import { ReadingProgressHairline } from './ReadingProgressHairline.tsx';
 import { SelectionPopover } from './SelectionPopover.tsx';
 
 interface PdfReaderProps {
   document: DocumentRecord;
+  theme: ReadingTheme;
+  onThemeChange: (theme: ReadingTheme) => void;
+  initialHighlightId?: string | null;
+  onConsumeInitialHighlight?: () => void;
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (pageNumber: number) => void;
@@ -55,20 +60,7 @@ const ZOOM_PRESETS: Array<{ value: ZoomMode; label: string }> = [
   { value: 2, label: '200%' },
 ];
 
-const THEME_STORAGE_KEY = 'understandme.theme';
 const ZOOM_STORAGE_KEY = 'understandme.pdfZoom';
-
-function loadTheme(): ReadingTheme {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'sepia' || saved === 'dark') {
-      return saved;
-    }
-  } catch {
-    // ignore
-  }
-  return 'light';
-}
 
 function loadZoom(): ZoomMode {
   try {
@@ -101,6 +93,10 @@ async function extractPagePlainText(pdf: PDFDocumentProxy, pageNum: number): Pro
 
 export function PdfReader({
   document: doc,
+  theme,
+  onThemeChange,
+  initialHighlightId,
+  onConsumeInitialHighlight,
   aiConfigured,
   onBack,
   onProgressChange,
@@ -114,11 +110,10 @@ export function PdfReader({
   const renderTaskRef = useRef<RenderTask | null>(null);
   const renderInFlightRef = useRef<Promise<void>>(Promise.resolve());
   const textLayerInstanceRef = useRef<{ cancel: () => void } | null>(null);
+  const zoomMenuRef = useRef<HTMLDivElement>(null);
 
-  const [theme, setTheme] = useState<ReadingTheme>(loadTheme);
   const [zoom, setZoom] = useState<ZoomMode>(loadZoom);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
-  const zoomMenuRef = useRef<HTMLDivElement>(null);
   const [showSidebar, setShowSidebar] = useState(doc.toc.length > 0);
   const [sidebarTab, setSidebarTab] = useState<'toc' | 'highlights'>(
     doc.toc.length > 0 ? 'toc' : 'highlights',
@@ -187,6 +182,8 @@ export function PdfReader({
 
   const companion = usePassageCompanion({
     documentId: doc.id,
+    initialHighlightId,
+    onConsumeInitialHighlight,
     enrichContext: buildEnrichedContext,
     onNavigateToHighlightSection: (sec) => {
       if (sec !== pageNumber && sec >= 1 && sec <= numPages) {
@@ -194,14 +191,6 @@ export function PdfReader({
       }
     },
   });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // ignore
-    }
-  }, [theme]);
 
   useEffect(() => {
     try {
@@ -493,10 +482,15 @@ export function PdfReader({
     }
   };
 
+  const progressRatio = numPages > 0 ? pageNumber / numPages : 0;
+
   return (
     <div data-reader-theme={theme} className="reader-shell flex min-h-screen flex-col transition-colors duration-200">
-      <header className="reader-header sticky top-0 z-30 border-b backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+      <ReadingProgressHairline ratio={progressRatio} />
+
+      <header className="reader-header sticky top-0 z-30 border-b backdrop-blur-md">
+        <div className="mx-auto flex h-[52px] max-w-7xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5">
+          {/* Left: Back + Title */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
@@ -504,46 +498,50 @@ export function PdfReader({
                 companion.abortAll();
                 onBack();
               }}
-              className="reader-btn inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+              aria-label="Back to library"
+              className="reader-icon-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Library</span>
             </button>
+            <div className="hidden h-4 w-px bg-[var(--reader-border)] sm:block" aria-hidden="true" />
             <div className="min-w-0">
-              <p className="truncate font-serif text-sm font-semibold leading-tight sm:text-base">
+              <p className="truncate font-serif text-sm font-medium leading-tight sm:text-[15px]">
                 {doc.title}
               </p>
-              <p className="reader-muted text-[11px] uppercase tracking-wider">
+              <p className="reader-muted font-mono text-[9.5px] uppercase tracking-[0.14em]">
                 PDF
                 {companion.highlights.length > 0 && (
                   <span className="hidden sm:inline">
-                    {` · ${companion.highlights.length} highlight${companion.highlights.length === 1 ? '' : 's'}`}
+                    {` · ${companion.highlights.length} ${companion.highlights.length === 1 ? 'note' : 'notes'}`}
                   </span>
                 )}
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* Right: Quiet grouped controls */}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {(doc.toc.length > 0 || companion.highlights.length > 0) && (
               <button
                 type="button"
                 onClick={() => setShowSidebar((prev) => !prev)}
                 aria-label="Toggle contents and highlights"
+                title="Contents & notes"
                 aria-pressed={showSidebar}
-                className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+                className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
               >
-                <List className="h-3.5 w-3.5" />
+                <List className="h-4 w-4" />
               </button>
             )}
 
-            <div className="reader-btn-group flex items-center rounded-lg border p-0.5 text-xs">
+            <div className="flex items-center rounded-lg bg-[var(--reader-subtle)]/70 p-0.5 text-xs">
               <button
                 type="button"
                 disabled={pageNumber <= 1}
                 aria-label="Previous page"
                 onClick={() => goToPage(pageNumber - 1)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10 disabled:opacity-35"
+                className="reader-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-md disabled:opacity-30"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
@@ -555,22 +553,22 @@ export function PdfReader({
                   value={pageInput}
                   onChange={(e) => setPageInput(e.target.value)}
                   onBlur={handlePageJumpSubmit}
-                  className="w-8 rounded bg-transparent text-center font-mono text-xs focus:bg-black/5 focus:outline-none"
+                  className="w-7 rounded bg-transparent text-center font-mono text-[11px] focus:bg-[var(--reader-surface)] focus:outline-none"
                 />
-                <span className="reader-muted font-mono text-[11px]">/ {numPages}</span>
+                <span className="reader-muted font-mono text-[10.5px]">/ {numPages}</span>
               </form>
               <button
                 type="button"
                 disabled={pageNumber >= numPages}
                 aria-label="Next page"
                 onClick={() => goToPage(pageNumber + 1)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-black/10 disabled:opacity-35"
+                className="reader-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-md disabled:opacity-30"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            {/* Crisp single-line zoom menu (avoids native Chromium select caret wrap) */}
+            {/* Crisp single-line custom zoom dropdown (fixes M4 Bug 2 caret wrap in Chromium) */}
             <div ref={zoomMenuRef} className="relative hidden sm:block">
               <button
                 type="button"
@@ -578,16 +576,16 @@ export function PdfReader({
                 aria-haspopup="menu"
                 aria-expanded={zoomMenuOpen}
                 onClick={() => setZoomMenuOpen((prev) => !prev)}
-                className="reader-btn inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition-colors"
+                className="inline-flex h-8 min-w-[116px] shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-lg bg-[var(--reader-subtle)]/70 px-3 text-xs font-medium text-[var(--reader-ink)] hover:bg-[var(--reader-subtle)]"
               >
                 <span>{ZOOM_PRESETS.find((p) => p.value === zoom)?.label ?? '100%'}</span>
-                <ChevronDown className="h-3.5 w-3.5 opacity-65" />
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-65" />
               </button>
               {zoomMenuOpen && (
                 <div
                   role="menu"
                   aria-label="Zoom options"
-                  className="reader-drawer absolute right-0 top-full z-40 mt-1.5 min-w-[120px] overflow-hidden rounded-lg border p-1 shadow-lg"
+                  className="editorial-card absolute right-0 top-full z-40 mt-1.5 min-w-[128px] overflow-hidden rounded-xl p-1"
                 >
                   {ZOOM_PRESETS.map((preset) => (
                     <button
@@ -599,10 +597,10 @@ export function PdfReader({
                         setZoom(preset.value);
                         setZoomMenuOpen(false);
                       }}
-                      className={`block w-full whitespace-nowrap rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      className={`block w-full whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs ${
                         zoom === preset.value
-                          ? 'bg-[var(--color-accent)] font-semibold text-stone-950'
-                          : 'hover:bg-black/5'
+                          ? 'bg-[var(--brand-accent)] font-semibold text-[#1C1B18]'
+                          : 'text-[var(--reader-ink)] hover:bg-[var(--reader-subtle)]'
                       }`}
                     >
                       {preset.label}
@@ -616,32 +614,34 @@ export function PdfReader({
               href={`/api/documents/${encodeURIComponent(doc.id)}/export.md`}
               aria-label="Export Markdown notes"
               title="Export Markdown study pack"
-              className="reader-btn inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+              className="reader-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-lg"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-4 w-4" />
             </a>
 
+            <div className="mx-1 hidden h-4 w-px bg-[var(--reader-border)] sm:block" aria-hidden="true" />
+
             <div
-              className="reader-btn-group hidden items-center rounded-lg border p-0.5 sm:flex"
+              className="hidden items-center gap-0.5 rounded-lg bg-[var(--reader-subtle)]/70 p-0.5 sm:flex"
               role="group"
               aria-label="Reading theme"
             >
               <ThemeButton
                 active={theme === 'light'}
                 label="Light theme"
-                onClick={() => setTheme('light')}
+                onClick={() => onThemeChange('light')}
                 icon={<Sun className="h-3.5 w-3.5" />}
               />
               <ThemeButton
                 active={theme === 'sepia'}
                 label="Sepia theme"
-                onClick={() => setTheme('sepia')}
+                onClick={() => onThemeChange('sepia')}
                 icon={<BookOpen className="h-3.5 w-3.5" />}
               />
               <ThemeButton
                 active={theme === 'dark'}
                 label="Dark theme"
-                onClick={() => setTheme('dark')}
+                onClick={() => onThemeChange('dark')}
                 icon={<Moon className="h-3.5 w-3.5" />}
               />
             </div>
@@ -653,15 +653,17 @@ export function PdfReader({
         {showSidebar && (doc.toc.length > 0 || companion.highlights.length > 0) && (
           <aside
             aria-label="Contents and highlights"
-            className="hidden w-60 shrink-0 border-r border-[var(--reader-border)] lg:block"
+            className="hidden w-60 shrink-0 border-r border-[var(--reader-border)]/70 lg:block"
           >
-            <div className="sticky top-[57px] flex h-[calc(100vh-57px)] flex-col p-3">
-              <div className="reader-btn-group mb-3 grid grid-cols-2 rounded-lg border p-0.5 text-xs">
+            <div className="sticky top-[52px] flex h-[calc(100vh-52px)] flex-col p-3.5">
+              <div className="mb-3.5 grid grid-cols-2 gap-0.5 rounded-lg bg-[var(--reader-subtle)]/80 p-0.5 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setSidebarTab('toc')}
                   className={`rounded-md py-1 font-medium ${
-                    sidebarTab === 'toc' ? 'bg-[var(--color-accent)] text-stone-950' : 'reader-muted'
+                    sidebarTab === 'toc'
+                      ? 'bg-[var(--reader-surface)] text-[var(--reader-ink)] shadow-2xs'
+                      : 'reader-muted hover:text-[var(--reader-ink)]'
                   }`}
                 >
                   Contents
@@ -670,7 +672,9 @@ export function PdfReader({
                   type="button"
                   onClick={() => setSidebarTab('highlights')}
                   className={`rounded-md py-1 font-medium ${
-                    sidebarTab === 'highlights' ? 'bg-[var(--color-accent)] text-stone-950' : 'reader-muted'
+                    sidebarTab === 'highlights'
+                      ? 'bg-[var(--reader-surface)] text-[var(--reader-ink)] shadow-2xs'
+                      : 'reader-muted hover:text-[var(--reader-ink)]'
                   }`}
                 >
                   Notes ({companion.highlights.length})
@@ -679,25 +683,28 @@ export function PdfReader({
               <div className="flex-1 overflow-y-auto pr-1">
                 {sidebarTab === 'toc' ? (
                   doc.toc.length > 0 ? (
-                    <nav className="space-y-1">
-                      {doc.toc.map((entry, idx) => (
-                        <button
-                          key={`${entry.section}-${idx}`}
-                          type="button"
-                          onClick={() => goToPage(entry.section)}
-                          style={{ paddingLeft: `${Math.max(0, entry.level - 1) * 10 + 8}px` }}
-                          className={`flex w-full items-baseline justify-between gap-2 rounded-md py-1.5 pr-2 text-left text-xs leading-snug ${
-                            pageNumber === entry.section
-                              ? 'bg-[var(--color-accent)] font-semibold text-stone-950'
-                              : 'reader-muted hover:bg-black/5'
-                          }`}
-                        >
-                          <span className="truncate">{entry.title}</span>
-                          <span className="shrink-0 font-mono text-[10px] opacity-70">
-                            {entry.section}
-                          </span>
-                        </button>
-                      ))}
+                    <nav className="space-y-0.5">
+                      {doc.toc.map((entry, idx) => {
+                        const isActive = pageNumber === entry.section;
+                        return (
+                          <button
+                            key={`${entry.section}-${idx}`}
+                            type="button"
+                            onClick={() => goToPage(entry.section)}
+                            style={{ paddingLeft: `${Math.max(0, entry.level - 1) * 10 + 10}px` }}
+                            className={`flex w-full items-baseline justify-between gap-2 border-l-2 py-1.5 pr-2 text-left text-xs leading-snug ${
+                              isActive
+                                ? 'rounded-r-md border-[var(--brand-accent)] bg-[var(--reader-subtle)]/75 font-semibold text-[var(--reader-ink)]'
+                                : 'border-transparent reader-muted hover:text-[var(--reader-ink)]'
+                            }`}
+                          >
+                            <span className="truncate">{entry.title}</span>
+                            <span className="shrink-0 font-mono text-[10px] opacity-65">
+                              {entry.section}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </nav>
                   ) : (
                     <p className="reader-muted px-2 py-4 text-xs">No PDF outline available.</p>
@@ -709,10 +716,10 @@ export function PdfReader({
                         key={h.id}
                         type="button"
                         onClick={() => companion.openSavedHighlight(h)}
-                        className="block w-full rounded-lg border border-[var(--reader-border)] p-2.5 text-left text-xs hover:bg-black/5"
+                        className="block w-full rounded-lg border-l-2 border-[var(--brand-accent)] bg-[var(--reader-subtle)]/50 px-3 py-2.5 text-left text-xs hover:bg-[var(--reader-subtle)]"
                       >
                         <p className="line-clamp-2 font-serif leading-snug">{h.exact}</p>
-                        <p className="reader-muted mt-1 font-mono text-[10px]">Page {h.section}</p>
+                        <p className="reader-muted mt-1 font-mono text-[9.5px]">Page {h.section}</p>
                       </button>
                     ))}
                   </div>
@@ -728,7 +735,7 @@ export function PdfReader({
           {doc.needsOcr && (
             <div
               role="status"
-              className="mx-auto mb-5 flex max-w-2xl items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+              className="mx-auto mb-5 flex max-w-2xl items-start gap-2.5 rounded-xl border border-amber-300/70 bg-amber-50/90 px-4 py-3 text-xs text-amber-950"
             >
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <p>
@@ -740,7 +747,7 @@ export function PdfReader({
           {pdfLoading ? (
             <div className="reader-muted py-16 text-center text-sm">Loading PDF…</div>
           ) : pdfError ? (
-            <div className="mx-auto max-w-lg rounded-lg border border-red-300 bg-red-50 px-5 py-4 text-sm text-red-900">
+            <div className="mx-auto max-w-lg rounded-xl border border-red-300/70 bg-red-50 px-5 py-4 text-sm text-red-900">
               {pdfError}
             </div>
           ) : (
@@ -748,7 +755,7 @@ export function PdfReader({
               <div
                 ref={pageStageRef}
                 onClick={handleStageClick}
-                className="pdf-page-stage relative overflow-hidden rounded-sm bg-white shadow-md"
+                className="pdf-page-stage relative overflow-hidden rounded-sm bg-white shadow-[0_2px_8px_rgba(28,27,24,0.08),0_18px_40px_-18px_rgba(28,27,24,0.22)]"
               >
                 <canvas ref={canvasRef} className="pdf-canvas block" />
                 <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-10">
@@ -765,8 +772,8 @@ export function PdfReader({
                         }}
                         className={`absolute rounded-[2px] ${
                           companion.activeContext?.highlightId === item.highlightId && companion.drawerOpen
-                            ? 'bg-[var(--color-accent)]/45'
-                            : 'bg-[var(--color-accent)]/25'
+                            ? 'bg-[var(--brand-accent)]/48'
+                            : 'bg-[var(--brand-accent)]/26'
                         }`}
                       />
                     )),
@@ -852,10 +859,13 @@ function ThemeButton({ active, label, onClick, icon }: ThemeButtonProps) {
     <button
       type="button"
       aria-label={label}
+      title={label}
       aria-pressed={active}
       onClick={onClick}
-      className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
-        active ? 'bg-[var(--color-accent)] text-stone-950' : 'hover:bg-black/10'
+      className={`inline-flex h-7 w-7 items-center justify-center rounded-md ${
+        active
+          ? 'bg-[var(--brand-accent)] text-[#1C1B18]'
+          : 'text-[var(--reader-muted)] hover:text-[var(--reader-ink)]'
       }`}
     >
       {icon}

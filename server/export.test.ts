@@ -25,6 +25,7 @@ describe('server/export', () => {
       needsOcr: false,
       toc: [{ title: 'Chapter One: Feedback', level: 1, section: 0 }],
       progressSection: 0,
+      highlightCount: 2,
       createdAt: '2026-01-01T00:00:00.000Z',
       lastOpenedAt: null,
     };
