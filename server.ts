@@ -7,6 +7,11 @@ import { getApiKey, IMAGE_MODEL, stripHttpOptions, TEXT_MODEL } from './server/a
 import { createDatabase } from './server/db.ts';
 import { createDocumentsRouter } from './server/documents.ts';
 import { createExplainRouters } from './server/explain.ts';
+import {
+  apiErrorHandler,
+  createCsrfOriginGuard,
+  securityHeadersMiddleware,
+} from './server/middleware.ts';
 import { createStorage } from './server/storage.ts';
 
 function getRuntimeDir(): string {
@@ -65,6 +70,8 @@ async function startServer() {
     storage,
   });
 
+  app.use(securityHeadersMiddleware);
+  app.use('/api', createCsrfOriginGuard(process.env.ALLOWED_ORIGINS));
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ limit: '1mb', extended: true }));
   app.use((req, _res, next) => {
@@ -99,6 +106,8 @@ async function startServer() {
       path: req.originalUrl,
     });
   });
+
+  app.use('/api', apiErrorHandler);
 
   const isProdMode =
     process.env.NODE_ENV === 'production' || path.basename(RUNTIME_DIR) === 'dist';

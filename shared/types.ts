@@ -48,6 +48,7 @@ export interface DocumentSummary {
   pageCount: number | null;
   needsOcr: boolean;
   progressSection: number;
+  progressPercent: number;
   highlightCount: number;
   createdAt: string;
   lastOpenedAt: string | null;

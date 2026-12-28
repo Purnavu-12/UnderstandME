@@ -18,6 +18,29 @@ export interface ActiveCompanionContext {
   surroundingContext: string;
 }
 
+export function findCachedExplanation(
+  highlights: HighlightWithExplanations[],
+  activeContext: ActiveCompanionContext | null,
+  modality: 'text' | 'image',
+  variant: string,
+): ExplanationRecord | null {
+  if (!activeContext) return null;
+  const activeHighlight = activeContext.highlightId
+    ? highlights.find((h) => h.id === activeContext.highlightId)
+    : highlights.find(
+        (h) =>
+          h.section === activeContext.locator.section &&
+          h.exact === activeContext.locator.exact &&
+          h.prefix === activeContext.locator.prefix &&
+          h.suffix === activeContext.locator.suffix,
+      );
+  if (!activeHighlight) return null;
+  return (
+    activeHighlight.explanations.find((e) => e.modality === modality && e.variant === variant) ??
+    null
+  );
+}
+
 const DRAWER_WIDTH_STORAGE_KEY = 'understandme.drawerWidth';
 
 function loadDrawerWidth(): number {
@@ -504,11 +527,33 @@ export function usePassageCompanion({
     triggerActionFromPopover,
     handleLevelChange: (next: ExplanationLevel) => {
       setLevel(next);
-      if (activeContext) void runTextExplain(activeContext, next);
+      if (!activeContext) return;
+      const cached = findCachedExplanation(highlights, activeContext, 'text', next);
+      if (cached) {
+        textAbortRef.current?.abort();
+        textAbortRef.current = null;
+        setTextStatus('ready');
+        setTextContent(cached.contentMd || '');
+        setTextCached(true);
+        setTextError(null);
+        return;
+      }
+      void runTextExplain(activeContext, next);
     },
     handleStyleChange: (next: ImageStyle) => {
       setStyle(next);
-      if (activeContext) void runImageExplain(activeContext, next, false);
+      if (!activeContext) return;
+      const cached = findCachedExplanation(highlights, activeContext, 'image', next);
+      if (cached) {
+        imageAbortRef.current?.abort();
+        imageAbortRef.current = null;
+        setImageStatus('ready');
+        setImageRecord(cached);
+        setImageCached(true);
+        setImageError(null);
+        return;
+      }
+      void runImageExplain(activeContext, next, false);
     },
     retryText: () => {
       if (activeContext) void runTextExplain(activeContext, level);

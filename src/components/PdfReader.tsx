@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Keyboard,
   List,
   Moon,
   Sun,
@@ -47,6 +48,7 @@ interface PdfReaderProps {
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (pageNumber: number) => void;
+  onOpenShortcuts?: () => void;
 }
 
 type ZoomMode = 'fit' | 0.75 | 1 | 1.25 | 1.5 | 2;
@@ -100,6 +102,7 @@ export function PdfReader({
   aiConfigured,
   onBack,
   onProgressChange,
+  onOpenShortcuts,
 }: PdfReaderProps) {
   const viewportHostRef = useRef<HTMLDivElement>(null);
   const pageStageRef = useRef<HTMLDivElement>(null);
@@ -273,7 +276,9 @@ export function PdfReader({
       pdfDocRef.current = null;
       void loadingTask.destroy();
     };
-  }, [doc.id, doc.pageCount, doc.toc.length]);
+    // Only reload PDF proxy and reset sidebar when opening a different document
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.id]);
 
   useEffect(() => {
     const pdf = pdfDocRef.current;
@@ -618,6 +623,18 @@ export function PdfReader({
             >
               <Download className="h-4 w-4" />
             </a>
+
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                className="reader-icon-btn hidden h-8 w-8 items-center justify-center rounded-lg sm:inline-flex"
+              >
+                <Keyboard className="h-4 w-4" />
+              </button>
+            )}
 
             <div className="mx-1 hidden h-4 w-px bg-[var(--reader-border)] sm:block" aria-hidden="true" />
 

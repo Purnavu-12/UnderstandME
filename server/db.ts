@@ -16,6 +16,8 @@ import type {
   TocEntry,
 } from '../shared/types.ts';
 
+export const SCHEMA_VERSION = 2;
+
 interface DocumentRow {
   id: string;
   title: string;
@@ -28,6 +30,7 @@ interface DocumentRow {
   needs_ocr: number;
   toc_json: string;
   progress_section: number;
+  progress_percent: number;
   highlight_count: number;
   created_at: string;
   last_opened_at: string | null;
@@ -130,11 +133,21 @@ export interface InsertExplanationMessageInput {
 export interface DatabaseService {
   readonly dbPath: string;
   isReady(): boolean;
+  getSchemaVersion(): number;
   listDocuments(): DocumentSummary[];
   getDocumentById(id: string): DocumentRecord | null;
   getDocumentBySha256(sha256: string): DocumentRecord | null;
   insertDocument(input: InsertDocumentInput): DocumentRecord;
-  updateDocumentProgress(id: string, section: number): DocumentRecord | null;
+  touchDocumentOpened(id: string): DocumentRecord | null;
+  updateDocumentMetadata(
+    id: string,
+    updates: { title?: string; author?: string | null },
+  ): DocumentRecord | null;
+  updateDocumentProgress(
+    id: string,
+    section: number,
+    progressPercent?: number,
+  ): DocumentRecord | null;
   deleteDocument(id: string): DocumentRecord | null;
   findHighlightByLocator(documentId: string, locator: TextLocator): HighlightRecord | null;
   getHighlightById(id: string): HighlightRecord | null;
@@ -180,6 +193,7 @@ function mapSummary(row: DocumentRow): DocumentSummary {
     pageCount: row.page_count,
     needsOcr: Boolean(row.needs_ocr),
     progressSection: row.progress_section,
+    progressPercent: Math.max(0, Math.min(1, Number(row.progress_percent ?? 0) || 0)),
     highlightCount: Number(row.highlight_count ?? 0),
     createdAt: row.created_at,
     lastOpenedAt: row.last_opened_at,
@@ -284,6 +298,7 @@ export function createDatabase(dbPath: string): DatabaseService {
       needs_ocr INTEGER NOT NULL DEFAULT 0,
       toc_json TEXT NOT NULL DEFAULT '[]',
       progress_section INTEGER NOT NULL DEFAULT 0,
+      progress_percent REAL NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       last_opened_at TEXT
     );
@@ -329,17 +344,26 @@ export function createDatabase(dbPath: string): DatabaseService {
     );
   `);
 
-  // Idempotent migration for pre-M3 SQLite databases missing documents.needs_ocr
+  // Idempotent schema migrations tracked via PRAGMA user_version
+  const versionRow = db.prepare(`PRAGMA user_version`).get() as { user_version?: number } | undefined;
+  const currentVersion = Number(versionRow?.user_version ?? 0);
+
   const docColumns = db.prepare(`PRAGMA table_info(documents)`).all() as unknown as Array<{
     name: string;
   }>;
   if (!docColumns.some((c) => c.name === 'needs_ocr')) {
     db.exec(`ALTER TABLE documents ADD COLUMN needs_ocr INTEGER NOT NULL DEFAULT 0;`);
   }
+  if (!docColumns.some((c) => c.name === 'progress_percent')) {
+    db.exec(`ALTER TABLE documents ADD COLUMN progress_percent REAL NOT NULL DEFAULT 0;`);
+  }
+  if (currentVersion < SCHEMA_VERSION) {
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+  }
 
   const stmtListDocs = db.prepare(`
     SELECT d.id, d.title, d.author, d.format, d.storage_key, d.sha256, d.byte_size, d.page_count,
-           d.needs_ocr, d.toc_json, d.progress_section, d.created_at, d.last_opened_at,
+           d.needs_ocr, d.toc_json, d.progress_section, d.progress_percent, d.created_at, d.last_opened_at,
            COUNT(h.id) AS highlight_count
     FROM documents d
     LEFT JOIN highlights h ON h.document_id = d.id
@@ -349,7 +373,7 @@ export function createDatabase(dbPath: string): DatabaseService {
 
   const stmtGetDocById = db.prepare(`
     SELECT d.id, d.title, d.author, d.format, d.storage_key, d.sha256, d.byte_size, d.page_count,
-           d.needs_ocr, d.toc_json, d.progress_section, d.created_at, d.last_opened_at,
+           d.needs_ocr, d.toc_json, d.progress_section, d.progress_percent, d.created_at, d.last_opened_at,
            (SELECT COUNT(*) FROM highlights h WHERE h.document_id = d.id) AS highlight_count
     FROM documents d
     WHERE d.id = ?
@@ -357,7 +381,7 @@ export function createDatabase(dbPath: string): DatabaseService {
 
   const stmtGetDocBySha = db.prepare(`
     SELECT d.id, d.title, d.author, d.format, d.storage_key, d.sha256, d.byte_size, d.page_count,
-           d.needs_ocr, d.toc_json, d.progress_section, d.created_at, d.last_opened_at,
+           d.needs_ocr, d.toc_json, d.progress_section, d.progress_percent, d.created_at, d.last_opened_at,
            (SELECT COUNT(*) FROM highlights h WHERE h.document_id = d.id) AS highlight_count
     FROM documents d
     WHERE d.sha256 = ?
@@ -377,14 +401,44 @@ export function createDatabase(dbPath: string): DatabaseService {
   const stmtInsertDoc = db.prepare(`
     INSERT INTO documents (
       id, title, author, format, storage_key, sha256, byte_size, page_count,
-      needs_ocr, toc_json, progress_section, created_at, last_opened_at
+      needs_ocr, toc_json, progress_section, progress_percent, created_at, last_opened_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+  `);
+
+  const stmtTouchOpened = db.prepare(`
+    UPDATE documents
+    SET last_opened_at = ?
+    WHERE id = ?
   `);
 
   const stmtUpdateProgress = db.prepare(`
     UPDATE documents
     SET progress_section = ?, last_opened_at = ?
+    WHERE id = ?
+  `);
+
+  const stmtUpdateProgressWithPercent = db.prepare(`
+    UPDATE documents
+    SET progress_section = ?, progress_percent = ?, last_opened_at = ?
+    WHERE id = ?
+  `);
+
+  const stmtUpdateTitle = db.prepare(`
+    UPDATE documents
+    SET title = ?
+    WHERE id = ?
+  `);
+
+  const stmtUpdateAuthor = db.prepare(`
+    UPDATE documents
+    SET author = ?
+    WHERE id = ?
+  `);
+
+  const stmtUpdateTitleAndAuthor = db.prepare(`
+    UPDATE documents
+    SET title = ?, author = ?
     WHERE id = ?
   `);
 
@@ -511,6 +565,11 @@ export function createDatabase(dbPath: string): DatabaseService {
     }
   }
 
+  function getSchemaVersion(): number {
+    const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+    return Number(row?.user_version ?? 0);
+  }
+
   function listDocuments(): DocumentSummary[] {
     const rows = stmtListDocs.all() as unknown as DocumentRow[];
     return rows.map(mapSummary);
@@ -547,9 +606,48 @@ export function createDatabase(dbPath: string): DatabaseService {
     return getDocumentById(id)!;
   }
 
-  function updateDocumentProgress(id: string, section: number): DocumentRecord | null {
+  function touchDocumentOpened(id: string): DocumentRecord | null {
     const now = new Date().toISOString();
-    const result = stmtUpdateProgress.run(section, now, id);
+    const result = stmtTouchOpened.run(now, id);
+    if (Number(result.changes) === 0) return null;
+    return getDocumentById(id);
+  }
+
+  function updateDocumentMetadata(
+    id: string,
+    updates: { title?: string; author?: string | null },
+  ): DocumentRecord | null {
+    const hasTitle = updates.title !== undefined;
+    const hasAuthor = updates.author !== undefined;
+    if (!hasTitle && !hasAuthor) return getDocumentById(id);
+
+    let changes = 0;
+    if (hasTitle && hasAuthor) {
+      changes = Number(stmtUpdateTitleAndAuthor.run(updates.title!, updates.author ?? null, id).changes);
+    } else if (hasTitle) {
+      changes = Number(stmtUpdateTitle.run(updates.title!, id).changes);
+    } else {
+      changes = Number(stmtUpdateAuthor.run(updates.author ?? null, id).changes);
+    }
+    if (changes === 0) return null;
+    return getDocumentById(id);
+  }
+
+  function updateDocumentProgress(
+    id: string,
+    section: number,
+    progressPercent?: number,
+  ): DocumentRecord | null {
+    const now = new Date().toISOString();
+    const result =
+      typeof progressPercent === 'number' && Number.isFinite(progressPercent)
+        ? stmtUpdateProgressWithPercent.run(
+            section,
+            Math.max(0, Math.min(1, progressPercent)),
+            now,
+            id,
+          )
+        : stmtUpdateProgress.run(section, now, id);
     if (Number(result.changes) === 0) return null;
     return getDocumentById(id);
   }
@@ -737,10 +835,13 @@ export function createDatabase(dbPath: string): DatabaseService {
   return {
     dbPath: resolvedPath,
     isReady,
+    getSchemaVersion,
     listDocuments,
     getDocumentById,
     getDocumentBySha256,
     insertDocument,
+    touchDocumentOpened,
+    updateDocumentMetadata,
     updateDocumentProgress,
     deleteDocument,
     findHighlightByLocator,

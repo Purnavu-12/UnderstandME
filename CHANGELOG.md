@@ -4,6 +4,29 @@ All notable changes to **UnderstandME** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-28
+
+Wave 1 hardening, reading continuity, stability fixes, and Library discoverability polish.
+
+### Added
+- **Schema versioning (`server/db.ts`)**: `PRAGMA user_version` tracking (`SCHEMA_VERSION = 2`) with idempotent column migrations (`needs_ocr`, `progress_percent`) and `getSchemaVersion()`.
+- **Localhost security & JSON error handling (`server/middleware.ts`, `server.ts`)**:
+  - `Origin` / `Sec-Fetch-Site: cross-site` CSRF guard for mutating `/api/*` requests (`POST`, `PATCH`, `PUT`, `DELETE`), with `ALLOWED_ORIGINS` allowlist support and full compatibility for no-`Origin` CLI/curl clients.
+  - Baseline security headers (`X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`).
+  - `/api` Express error-handling middleware returning JSON `400` on malformed JSON `SyntaxError`, `413` on oversized bodies, and `500` otherwise (zero HTML leak).
+- **Document metadata editing (`server/documents.ts`, `src/components/LibraryView.tsx`)**: Zod-validated `PATCH /api/documents/:id` (`{ title?, author? }`) with inline rename/edit forms on Continue Reading and shelf cards.
+- **Library filtering & sorting (`src/components/LibraryView.tsx`)**: Filter chips (`All`, `In progress`, `Unread`, `PDF`, `EPUB`, `TXT / MD`, `With notes`) and sort selector (`Recent`, `Title`, `Most notes`).
+- **Keyboard shortcuts modal (`src/components/ShortcutsModal.tsx`)**: Lightweight `?` help dialog accessible from the Library and every reader (`E`, `V`, `Esc`, `←/→`, `?`).
+- **Reader `ErrorBoundary` (`src/components/ErrorBoundary.tsx`)**: Wraps readers in `App.tsx` with a calm recovery card (`Back to library` / `Reload`).
+- **Instant local explanation cache (`src/hooks/usePassageCompanion.ts`)**: `findCachedExplanation` serves previously fetched `level` and `style` variants immediately (`0ms`) without extra `/api/explain/*` calls.
+
+### Fixed
+- **`last_opened_at` freshness (`server/db.ts`, `server/documents.ts`)**: `GET /api/documents/:id` now calls `db.touchDocumentOpened(id)` (opt-out with `?touch=0`) so opening any book immediately updates **Continue Reading**.
+- **Mid-read TOC reset (`src/App.tsx`, `src/components/TextReader.tsx`, `src/components/PdfReader.tsx`)**: `handleProgressChange` updates the `documents` list entry in place instead of replacing `activeDoc`, and reader sidebar/TOC state resets only when `doc.id` changes.
+- **TXT/MD scroll progress (`shared/types.ts`, `server/db.ts`, `src/components/TextReader.tsx`, `src/lib/book-cover.ts`)**: Debounced scroll progress persistence (`progress_percent` `REAL` `0..1`, flushed on leaving reader) with real percentage completion bars in **Continue Reading** and shelf cards.
+- **EPUB observer & listener cleanup (`src/components/EpubReader.tsx`)**: Listens for `unload`, prunes detached chapter iframes/observers via `frameElement.isConnected === false`, and removes `foliate-view` and chapter DOM listeners on unmount.
+- **Interactive click passthrough (`src/components/TextReader.tsx`, `src/components/EpubReader.tsx`)**: Highlight click handlers skip clicks inside interactive elements (`a`, `button`, `input`, `summary`, `select`, `textarea`, `[role="button"]`).
+
 ## [0.1.0] - 2026-12-28
 
 First Phase 1 open-source release covering milestones **M0** through **M4.5**.

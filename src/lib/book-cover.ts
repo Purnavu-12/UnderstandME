@@ -106,6 +106,7 @@ export function getCoverMotifIndex(title: string, id: string): 0 | 1 | 2 | 3 {
 export function computeReadingProgress(doc: {
   format: DocumentFormat;
   progressSection: number;
+  progressPercent?: number;
   pageCount: number | null;
 }): { ratio: number; label: string } {
   if (doc.format === 'pdf') {
@@ -127,6 +128,13 @@ export function computeReadingProgress(doc: {
   }
 
   // TXT / MD
+  if (typeof doc.progressPercent === 'number' && Number.isFinite(doc.progressPercent) && doc.progressPercent > 0) {
+    const pct = Math.max(0, Math.min(1, doc.progressPercent));
+    if (pct >= 0.99) {
+      return { ratio: 1, label: 'Finished' };
+    }
+    return { ratio: pct, label: `${Math.round(pct * 100)}% read` };
+  }
   if (doc.progressSection > 0) {
     return { ratio: Math.min(0.95, 0.18 + doc.progressSection * 0.12), label: `Section ${doc.progressSection + 1}` };
   }

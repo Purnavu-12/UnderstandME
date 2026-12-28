@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Keyboard,
   List,
   Minus,
   Moon,
@@ -33,6 +34,7 @@ interface EpubReaderProps {
   aiConfigured: boolean;
   onBack: () => void;
   onProgressChange: (sectionIndex: number) => void;
+  onOpenShortcuts?: () => void;
 }
 
 const FONT_SIZE_STORAGE_KEY = 'understandme.fontSize';
@@ -170,12 +172,16 @@ export function EpubReader({
   aiConfigured,
   onBack,
   onProgressChange,
+  onOpenShortcuts,
 }: EpubReaderProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateViewElement | null>(null);
   const loadedDocsRef = useRef<Map<number, Document>>(new Map());
-  const observersRef = useRef<ResizeObserver[]>([]);
+  const observersRef = useRef<Map<number, ResizeObserver>>(new Map());
+  const chapterCleanupsRef = useRef<Map<number, () => void>>(new Map());
   const activeDocRef = useRef<Document | null>(null);
+  const onOpenShortcutsRef = useRef(onOpenShortcuts);
+  onOpenShortcutsRef.current = onOpenShortcuts;
   const sectionCount = doc.pageCount ?? Math.max(1, doc.toc.length);
 
   const [fontSize, setFontSize] = useState<number>(loadFontSize);
@@ -278,7 +284,38 @@ export function EpubReader({
 
     let disposed = false;
     let mountedView: FoliateViewElement | null = null;
+    let onLoadHandler: ((evt: Event) => void) | null = null;
+    let onRelocateHandler: ((evt: Event) => void) | null = null;
+    let onUnloadHandler: ((evt: Event) => void) | null = null;
+
+    const cleanupChapter = (index: number) => {
+      const observer = observersRef.current.get(index);
+      if (observer) {
+        observer.disconnect();
+        observersRef.current.delete(index);
+      }
+      const cleanup = chapterCleanupsRef.current.get(index);
+      if (cleanup) {
+        cleanup();
+        chapterCleanupsRef.current.delete(index);
+      }
+      loadedDocsRef.current.delete(index);
+    };
+
+    const pruneDetachedDocs = () => {
+      for (const [idx, chapterDoc] of Array.from(loadedDocsRef.current.entries())) {
+        if (chapterDoc.defaultView?.frameElement?.isConnected === false || !chapterDoc.defaultView) {
+          cleanupChapter(idx);
+          if (activeDocRef.current === chapterDoc) {
+            activeDocRef.current = null;
+          }
+        }
+      }
+    };
+
     loadedDocsRef.current.clear();
+    observersRef.current.clear();
+    chapterCleanupsRef.current.clear();
     activeDocRef.current = null;
     setLoading(true);
     setError(null);
@@ -303,6 +340,10 @@ export function EpubReader({
           const detail = (evt as CustomEvent<{ doc: Document; index: number }>).detail;
           if (!detail?.doc?.body) return;
           const { doc: chapterDoc, index } = detail;
+
+          pruneDetachedDocs();
+          cleanupChapter(index);
+
           loadedDocsRef.current.set(index, chapterDoc);
           activeDocRef.current = chapterDoc;
 
@@ -329,6 +370,10 @@ export function EpubReader({
           };
 
           const handleChapterClick = (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('a, button, input, summary, select, textarea, [role="button"]')) {
+              return;
+            }
             const sel = chapterDoc.getSelection();
             if (sel && !sel.isCollapsed) return;
             const host = chapterDoc.getElementById('understandme-highlight-layer');
@@ -347,6 +392,20 @@ export function EpubReader({
             }
           };
 
+          const handleChapterKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (
+              target &&
+              (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+            ) {
+              return;
+            }
+            if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              e.preventDefault();
+              onOpenShortcutsRef.current?.();
+            }
+          };
+
           const scheduleRepaint = () => {
             chapterDoc.defaultView?.requestAnimationFrame(() => {
               renderChapterHighlights(
@@ -360,11 +419,22 @@ export function EpubReader({
             });
           };
 
+          const chapterWindow = chapterDoc.defaultView;
           chapterDoc.addEventListener('mouseup', handleSelection);
           chapterDoc.addEventListener('touchend', handleSelection);
           chapterDoc.addEventListener('keyup', handleSelection);
           chapterDoc.addEventListener('click', handleChapterClick);
-          chapterDoc.defaultView?.addEventListener('resize', scheduleRepaint);
+          chapterDoc.addEventListener('keydown', handleChapterKeyDown);
+          chapterWindow?.addEventListener('resize', scheduleRepaint);
+
+          chapterCleanupsRef.current.set(index, () => {
+            chapterDoc.removeEventListener('mouseup', handleSelection);
+            chapterDoc.removeEventListener('touchend', handleSelection);
+            chapterDoc.removeEventListener('keyup', handleSelection);
+            chapterDoc.removeEventListener('click', handleChapterClick);
+            chapterDoc.removeEventListener('keydown', handleChapterKeyDown);
+            chapterWindow?.removeEventListener('resize', scheduleRepaint);
+          });
 
           // Fix M4 Bug 1: keep highlight bands locked on chapter reflow when drawer opens/resizes.
           if (typeof ResizeObserver !== 'undefined') {
@@ -372,13 +442,23 @@ export function EpubReader({
               scheduleRepaint();
             });
             chapterObserver.observe(chapterDoc.body);
-            observersRef.current.push(chapterObserver);
+            observersRef.current.set(index, chapterObserver);
           }
 
           scheduleRepaint();
         };
 
+        const onUnload = (evt: Event) => {
+          const detail = (evt as CustomEvent<{ index?: number }>).detail;
+          if (typeof detail?.index === 'number') {
+            cleanupChapter(detail.index);
+          } else {
+            pruneDetachedDocs();
+          }
+        };
+
         const onRelocate = (evt: Event) => {
+          pruneDetachedDocs();
           const detail = (evt as CustomEvent<{ index?: number }>).detail;
           if (typeof detail?.index === 'number' && Number.isInteger(detail.index)) {
             setSectionIndex(detail.index);
@@ -386,8 +466,12 @@ export function EpubReader({
           }
         };
 
+        onLoadHandler = onLoad;
+        onRelocateHandler = onRelocate;
+        onUnloadHandler = onUnload;
         view.addEventListener('load', onLoad);
         view.addEventListener('relocate', onRelocate);
+        view.addEventListener('unload', onUnload);
 
         container.innerHTML = '';
         container.appendChild(view);
@@ -421,13 +505,20 @@ export function EpubReader({
 
     return () => {
       disposed = true;
-      for (const observer of observersRef.current) {
+      for (const observer of observersRef.current.values()) {
         observer.disconnect();
       }
-      observersRef.current = [];
+      observersRef.current.clear();
+      for (const cleanup of chapterCleanupsRef.current.values()) {
+        cleanup();
+      }
+      chapterCleanupsRef.current.clear();
       loadedDocsRef.current.clear();
       activeDocRef.current = null;
       if (mountedView) {
+        if (onLoadHandler) mountedView.removeEventListener('load', onLoadHandler);
+        if (onRelocateHandler) mountedView.removeEventListener('relocate', onRelocateHandler);
+        if (onUnloadHandler) mountedView.removeEventListener('unload', onUnloadHandler);
         try {
           mountedView.close();
         } catch {
@@ -581,6 +672,18 @@ export function EpubReader({
             >
               <Download className="h-4 w-4" />
             </a>
+
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                className="reader-icon-btn hidden h-8 w-8 items-center justify-center rounded-lg sm:inline-flex"
+              >
+                <Keyboard className="h-4 w-4" />
+              </button>
+            )}
 
             <div className="mx-1 hidden h-4 w-px bg-[var(--reader-border)] sm:block" aria-hidden="true" />
 
