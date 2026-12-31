@@ -12,6 +12,19 @@ A strictly local-first interactive book and document reader with grounded, on-de
 
 ---
 
+## Highlights (Wave 1 → Wave 3 · `v0.3.0`)
+
+- **Wave 1 (`v0.1.1`) — Hardening & Reading Continuity**: SQLite `PRAGMA user_version` migrations, `Origin` / `Sec-Fetch-Site` CSRF guard + security headers, JSON `/api` error handling, inline title/author editing (`PATCH /api/documents/:id`), library filter chips & sort, TXT/MD scroll-progress persistence, reader `ErrorBoundary`, instant local explanation cache reuse, and `?` keyboard shortcuts modal.
+- **Wave 2 (`v0.2.0`) — FTS5 Search, Portable `.zip` Export & Scanned PDF OCR**:
+  - **FTS5 Search (`Ctrl+K` / `⌘K`)**: Built-in `node:sqlite` `fts5` (`porter unicode61`) across book text, highlights, explanations, video storyboards, and Q&A turns with `This book` / `All books` scope, safe snippet highlighting, and direct deep-linking (`#doc=<uuid>&section=<n>&highlight=<uuid>&tab=qa|video`).
+  - **Portable `.zip` Study Pack**: Offline ZIP export (`GET /api/documents/:id/export.zip`) bundling `notes.md` and referenced image assets rewritten to relative `./assets/<id>.<ext>` paths alongside classic `.md` export.
+  - **On-Demand Scanned PDF OCR**: Per-page transcription cached in SQLite + FTS5 via Free Tier `gemini-3.5-flash-lite` (`GET`/`POST /api/documents/:id/pages/:page/ocr`) with a selectable **OCR Text** pane wired to highlights, Explain, Visualize, Video, and Q&A.
+- **Wave 3 (`v0.3.0`) — Async `video_jobs` & Track A Animated Video Explainer**:
+  - **Async Job State Machine (`video_jobs`)**: Non-blocking `queued → planning → completed | failed | cancelled` lifecycle (`POST /api/explain/video`, `GET`/`DELETE /api/explain/video/:jobId`, `GET /api/documents/:id/video-jobs`) with SHA-256 caching, duplicate in-flight idempotency, cancellation, and startup interrupted-job recovery.
+  - **Track A SVG Storyboard Player**: Structured 3–6 beat animated explainers (`flow`, `cycle`, `comparison`, `timeline`, `curve`) powered by `gemini-3.5-flash-lite` — featuring Play/Pause, proportional scrubber, `1x / 1.25x / 1.5x` speed, optional `window.speechSynthesis` voiceover, portaled expanded lightbox, synced clickable transcript, JSON export, background job pill, and `W` shortcut.
+
+---
+
 ## Gallery (4 Desktop · 2 Mobile)
 
 ### Desktop
