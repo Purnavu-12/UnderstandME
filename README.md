@@ -1,238 +1,235 @@
 # UnderstandME
 
-A strictly local-first interactive book and document reader with grounded, on-demand AI explanations, whole-book FTS5 search, and animated SVG video storyboards.
+UnderstandME is a local book and document reader with on-demand AI explanations. You upload your own files, read them in your browser, highlight any confusing passage, and ask for a text explanation, a diagram, follow-up answers, or a short animated explainer. Everything stays on your computer except the passage you explicitly send to Gemini.
 
----
+[![Watch the 42-second UnderstandME demo video](docs/media/understandme-promo-poster.jpg)](docs/media/understandme-promo.mp4)
 
-## Product Film (`v0.3.0`)
+*Click the preview above to watch the [42-second demo video](docs/media/understandme-promo.mp4) (1080p MP4).*
 
-[![Watch the UnderstandME v0.3.0 product promo video](docs/media/understandme-promo-poster.jpg)](docs/media/understandme-promo.mp4)
-
-> **42-second launch reel (1080p · H.264 + AAC)**: [Watch `docs/media/understandme-promo.mp4`](docs/media/understandme-promo.mp4) — Reading Desk → deliberate `Video (W)` selection → 4-beat animated SVG storyboard (`flow`, `timeline`, `curve`, `comparison`) & expanded lightbox → `Ctrl+K` FTS5 search & grounded Q&A → Paper / Sepia / Obsidian themes & mobile bottom sheet.
-
----
-
-## Highlights (Wave 1 → Wave 3 · `v0.3.0`)
-
-- **Wave 1 (`v0.1.1`) — Hardening & Reading Continuity**: SQLite `PRAGMA user_version` migrations, `Origin` / `Sec-Fetch-Site` CSRF guard + security headers, JSON `/api` error handling, inline title/author editing (`PATCH /api/documents/:id`), library filter chips & sort, TXT/MD scroll-progress persistence, reader `ErrorBoundary`, instant local explanation cache reuse, and `?` keyboard shortcuts modal.
-- **Wave 2 (`v0.2.0`) — FTS5 Search, Portable `.zip` Export & Scanned PDF OCR**:
-  - **FTS5 Search (`Ctrl+K` / `⌘K`)**: Built-in `node:sqlite` `fts5` (`porter unicode61`) across book text, highlights, explanations, video storyboards, and Q&A turns with `This book` / `All books` scope, safe snippet highlighting, and direct deep-linking (`#doc=<uuid>&section=<n>&highlight=<uuid>&tab=qa|video`).
-  - **Portable `.zip` Study Pack**: Offline ZIP export (`GET /api/documents/:id/export.zip`) bundling `notes.md` and referenced image assets rewritten to relative `./assets/<id>.<ext>` paths alongside classic `.md` export.
-  - **On-Demand Scanned PDF OCR**: Per-page transcription cached in SQLite + FTS5 via Free Tier `gemini-3.5-flash-lite` (`GET`/`POST /api/documents/:id/pages/:page/ocr`) with a selectable **OCR Text** pane wired to highlights, Explain, Visualize, Video, and Q&A.
-- **Wave 3 (`v0.3.0`) — Async `video_jobs` & Track A Animated Video Explainer**:
-  - **Async Job State Machine (`video_jobs`)**: Non-blocking `queued → planning → completed | failed | cancelled` lifecycle (`POST /api/explain/video`, `GET`/`DELETE /api/explain/video/:jobId`, `GET /api/documents/:id/video-jobs`) with SHA-256 caching, duplicate in-flight idempotency, cancellation, and startup interrupted-job recovery.
-  - **Track A SVG Storyboard Player**: Structured 3–6 beat animated explainers (`flow`, `cycle`, `comparison`, `timeline`, `curve`) powered by `gemini-3.5-flash-lite` — featuring Play/Pause, proportional scrubber, `1x / 1.25x / 1.5x` speed, optional `window.speechSynthesis` voiceover, portaled expanded lightbox, synced clickable transcript, JSON export, background job pill, and `W` shortcut.
-
----
-
-## Gallery (4 Desktop · 2 Mobile)
+## Screenshots
 
 ### Desktop
 
-![UnderstandME reading desk with Continue Reading hero card, typographic book covers, Recent Highlights with Video and Text badges, Ctrl+K Search, and shelf filters](docs/screenshots/web-library.png)
-*Reading Desk — Continue Reading hero card, deterministic typographic covers, filter chips, `Ctrl+K` global search, and Recent Highlights showing saved Text and Video badges.*
+![UnderstandME reading desk with the Continue Reading card, book covers, Recent Highlights, Ctrl+K search, and shelf filters](docs/screenshots/web-library.png)
+*Reading desk with the Continue Reading card, Recent Highlights, and shelf filters.*
 
-![EPUB reader in Paper Light mode with locked yellow highlight on "overshoot and oscillation" and the Video tab playing a structured SVG curve storyboard](docs/screenshots/web-video-explainer.png)
-*Track A Video Explainer — live animated SVG `curve` beat inside the `Video` tab (`CACHED` badge, proportional scrubber, `Play/Pause`, `1x | 1.25x | 1.5x`, browser `speechSynthesis` voiceover, JSON export, and synced transcript).*
+![EPUB reader in light mode showing a highlighted passage and the Passage Companion Video tab with an animated curve storyboard](docs/screenshots/web-video-explainer.png)
+*Paper light mode with a highlighted EPUB passage and the Video explainer tab.*
 
-![Expanded Video Explainer lightbox displaying the full-width Overshoot & Oscillation curve diagram and two-column synced beat transcript](docs/screenshots/web-video-lightbox.png)
-*Expanded Lightbox — portaled full-width stage rendering all four storyboard beats (`flow`, `timeline`, `curve`, `comparison`) cleanly above the dimmed reader.*
+![Expanded animated explainer lightbox showing the full-width Overshoot and Oscillation curve diagram and two-column synced beat transcript](docs/screenshots/web-video-lightbox.png)
+*Expanded Video explainer lightbox with the full-width diagram and synced beat transcript.*
 
-![EPUB reader in Obsidian Dark mode synchronized across header, chapter iframe, and four-tab Passage Companion drawer](docs/screenshots/web-reader-dark.png)
-*Obsidian Dark Mode — synchronized palette across chrome, chapter iframe, and the four-tab Passage Companion (`Text | Visual | Q&A | Video`) with cached note indicators.*
+![EPUB reader in dark mode showing the dark theme across the toolbar, chapter text, and Passage Companion Text tab](docs/screenshots/web-reader-dark.png)
+*Dark mode across the reader toolbar, EPUB chapter, and Passage Companion panel.*
 
-### Mobile (`390px` Viewport)
+### Mobile
 
 <table>
   <tr>
     <td align="center">
-      <img src="docs/screenshots/mobile-library.png" alt="Mobile library reading desk at 390px width with responsive Continue Reading card and stacked search bar" width="280" /><br />
-      <sub><b>Mobile Library</b> — responsive card desk &amp; search</sub>
+      <img src="docs/screenshots/mobile-library.png" alt="UnderstandME library on a narrow mobile screen with the Continue Reading card and search bar" width="280" /><br />
+      <sub>Mobile library</sub>
     </td>
     <td align="center">
-      <img src="docs/screenshots/mobile-video-sheet.png" alt="Mobile EPUB reader with rounded bottom sheet displaying the cached Video explainer tab and curve SVG storyboard" width="280" /><br />
-      <sub><b>Mobile Video Sheet</b> — cached SVG storyboard player</sub>
+      <img src="docs/screenshots/mobile-video-sheet.png" alt="UnderstandME mobile bottom sheet displaying a cached Video explainer storyboard" width="280" /><br />
+      <sub>Mobile video explainer sheet</sub>
     </td>
   </tr>
 </table>
 
----
+## What you can do
 
-## Features
+- **Read four document formats.** Upload `.txt`, `.md` (or `.markdown`), `.pdf`, and `.epub` files up to 25 MB. Drag and drop a file anywhere in the library window to import it. Duplicate files are detected by SHA-256 hash so they are only stored once.
+- **Explain a highlighted passage.** Select 2 to 1,500 characters and click Explain (or press `E`). The answer streams into the Passage Companion panel at Simple, Standard, or Technical depth. Every explanation uses the passage and up to 3,500 characters of text before and after it.
+- **Generate a visual diagram.** Click Visualize (or press `V`) to run a two-step flow. Gemini first writes a visual plan and caption, then an image model renders a Diagram, Metaphor, or Illustration. Generated images are saved on disk so you can zoom, download, or regenerate them.
+- **Ask follow-up questions.** Use the Q&A tab inside the Passage Companion panel to ask questions about the same highlight. Your conversation is saved with the highlight.
+- **Play an animated explainer.** Click Video (or press `W`) to generate a 3 to 6 beat animated storyboard in the background. It renders flowcharts, cycles, comparisons, timelines, and curves directly in the browser with play and pause controls, a timeline scrubber, speed toggles (`1x`, `1.25x`, `1.5x`), a synced transcript, fullscreen view, JSON download, and optional browser voiceover.
+- **Read scanned PDFs with OCR.** If a PDF has little or no embedded text, the reader flags it and shows an OCR button for the active page. Gemini transcribes that page into selectable text, saves it locally, and adds it to search.
+- **Search every book and note.** Press `Ctrl+K` (or `Cmd+K` on macOS) to search inside the open book or across the whole library. Search matches book text, highlights, explanations, animated explainers, and Q&A turns, and jumps straight to the matching page, chapter, or drawer tab.
+- **Keep your place and export notes.** UnderstandME saves your reading progress, highlights, and cached answers in SQLite. Use the library to rename books, edit authors, filter by format or status, and jump back into recent highlights. Export any document's notes as a Markdown file (`.md`) or as a portable `.zip` archive with images included for offline viewing.
+- **Customize the reading view.** Switch between Light (Paper), Sepia, and Dark themes, adjust font size or PDF zoom, and read with offline-bundled fonts (Newsreader, Plus Jakarta Sans, and JetBrains Mono).
 
-- **Multi-format local library**: Import `.txt`, `.md`/`.markdown`, `.pdf`, and `.epub` files (25 MB cap, SHA-256 deduplication, full-window drag-and-drop, inline rename/author editing, filter chips & sort).
-- **PDF reader (`pdfjs-dist` v6) & on-demand OCR**: High-DPI canvas rendering, selectable `.textLayer`, outline/TOC sidebar, custom single-line zoom menu (`Fit width`, `75%–200%`), HTTP `Range` (`206`) streaming, automatic scanned-PDF `needsOcr` detection, and cached per-page OCR via `gemini-3.5-flash-lite` indexed directly into search.
-- **EPUB reader (`foliate-js`)**: Server-side ZIP/EPUB validation (magic bytes, zip-bomb entry/size caps, `mimetype` check, `container.xml` path-traversal guard, EPUB 3 `nav` & EPUB 2 `ncx` TOC), iframe coordinate translation, and `ResizeObserver`-locked persistent highlights.
-- **Deliberate SelectionPopover**: Selecting text opens a crisp dark toolbar with keyboard shortcuts (`E` Explain, `V` Visualize, `W` Video, `Esc` Dismiss) — zero background AI calls.
-- **Tabbed Passage Companion (`Text | Visual | Q&A | Video`)**: Resizable desktop docked drawer and spring-animated mobile bottom sheet (`max-h-[85dvh]`):
-  - **Text**: Grounded SSE streaming explanations at `Simple`, `Standard`, or `Technical` depth with Stop/Retry.
-  - **Visual**: Two-step visual planner + image asset pipeline (`Diagram`, `Metaphor`, `Illustration`), lightbox zoom, download, regenerate, and calm Free Tier `429` setup guidance.
-  - **Q&A**: Passage-anchored follow-up conversation persisted in SQLite with rollback on error/abort.
-  - **Video (Track A Animated Explainer)**: Async `video_jobs` state machine (`queued → planning → completed | failed | cancelled`) producing structured 3–6 beat storyboards across five animated SVG templates (`flow`, `cycle`, `comparison`, `timeline`, `curve`) using `gemini-3.5-flash-lite` — complete with proportional scrubber, `1x / 1.25x / 1.5x` speed, optional `window.speechSynthesis` voiceover, portaled expanded lightbox, background job pill, and JSON export.
-- **Whole-book & notes FTS5 search (`Ctrl+K` / `⌘K`)**: Local SQLite `fts5` (`porter unicode61`) across document text, highlights, explanations, video storyboards, and Q&A turns with `This book` / `All books` scope toggle, safe structured snippet highlighting, and direct deep links (`#doc=<uuid>&section=<n>&highlight=<uuid>&tab=qa|video`).
-- **Offline-safe typography & themes**: Bundled `@fontsource-variable` webfonts (**Newsreader** normal + italic, **Plus Jakarta Sans**, **JetBrains Mono**) with zero Google Fonts CDN calls; synced **Light (Paper)**, **Sepia**, and **Dark (Obsidian)** palettes with subtle pure-CSS paper grain on light/sepia only.
-- **Reading continuity & portable export**: Top `2px` reading-progress hairline across all formats, deterministic typographic book covers, **Recent Highlights** strip (`Sparkles` / `Image` / `Film` icons), SHA-256 response caching, **Markdown (`.md`)** and offline **Portable ZIP (`.zip`)** study-pack export bundling referenced image assets.
+## How it works
 
----
+UnderstandME runs a small Express server and a React web app on your own machine. It does not require accounts, a cloud database, or a separate file server.
 
-## Quick Start
+### 1. Uploading and indexing
 
-### Prerequisites
-- **Node.js `>= 22.13.0`** (required for built-in `node:sqlite` with `fts5`)
+When you upload a file, the server checks its extension, size (25 MB limit), and file signature before saving it under a random UUID filename inside `data/uploads/`.
 
-### Setup
+- Text and Markdown files must be valid UTF-8 with no binary null bytes. Markdown headings populate the table of contents and split the text into searchable sections.
+- PDF files are checked for the `%PDF-` header. The server reads page count, title, author, outline entries, and per-page text with `pdfjs-dist`. If the first five pages average fewer than 25 non-whitespace characters, the document is marked as needing OCR.
+- EPUB files are checked for a ZIP header, an `application/epub+zip` mimetype, a limit of 5,000 entries and 100 MB uncompressed, and safe paths inside `META-INF/container.xml`. The server reads title, author, spine count, table of contents, and chapter text with `@zip.js/zip.js`.
 
-1. **Install dependencies**:
-   ```bash
-   npm install
-   ```
+Extracted text is stored in SQLite and indexed in an FTS5 virtual table (`search_index`) so `Ctrl+K` search works offline without a separate search service.
 
-2. **Create `.env.local` from `.env.example`**:
-   ```bash
-   # macOS / Linux / Git Bash
-   cp .env.example .env.local
-   ```
-   ```powershell
-   # Windows PowerShell
-   Copy-Item .env.example .env.local
-   ```
+### 2. Selecting text and keeping highlights aligned
 
-3. **Set your Gemini API key** inside `.env.local`:
-   ```env
-   GEMINI_API_KEY="your-gemini-api-key"
-   ```
-   > **Free Tier note**: Reading, library management, FTS5 search, **Text explanations**, **Q&A follow-ups**, **PDF OCR**, and **Track A Animated Video explainers** all work on a Free Tier Gemini API key (`gemini-3.5-flash-lite`). **Raster image generation** (`gemini-3.1-flash-lite-image`) requires a billing-enabled Gemini API key; on Free Tier the Visual tab shows a calm setup notice while everything else works normally.
+Passive text selection never calls the Gemini API. Highlighting text opens a small toolbar where you choose Explain, Visualize, Both, or Video.
 
-4. **Start the app**:
-   - **Development** (Express + Vite middleware on `http://127.0.0.1:3000`):
-     ```bash
-     npm run dev
-     ```
-   - **Production build & start**:
-     ```bash
-     npm run build
-     npm start
-     ```
+When you trigger an action, the browser saves a quote selector with the exact text, the 32 characters before and after it, and the page or chapter number. On reload, UnderstandME draws translucent yellow bands over matching text using that selector instead of altering the underlying document markup. If a PDF is zoomed or an EPUB chapter reflows when the drawer opens, a `ResizeObserver` repositions the bands.
 
----
+### 3. Caching AI results
 
-## Configuration
+Every text explanation, image, and animated video storyboard is keyed by a SHA-256 hash of the document ID, normalized selection, normalized context window, output type, style or depth, and prompt version. Requesting the same explanation again loads it from SQLite and `data/assets/` immediately without calling Gemini. Switching between already-fetched depth or style variants in the drawer also loads locally.
 
-All environment variables are loaded from `.env.local` (and `.env` as fallback) without committing secrets:
+### 4. Background video explainers
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `GEMINI_API_KEY` | *(required for AI)* | Gemini API key used server-side for Text, Q&A, OCR, Video storyboards, and Visual pipelines. |
-| `HOST` | `127.0.0.1` | Bind address for the Express server (localhost-only by default). |
-| `PORT` | `3000` | HTTP port for the server. |
-| `DATA_DIR` | `./data` | Local directory holding `understandme.sqlite`, `uploads/`, and generated `assets/`. |
-| `ALLOWED_ORIGINS` | *(same-origin)* | Optional comma-separated Origin allowlist for the CSRF guard on mutating `/api/*` routes. |
-| `TRUST_PROXY` | `false` | Express `trust proxy` setting (`false`, `true`, hop count, or CIDR) for reverse-proxy setups. |
-| `EXPLAIN_TEXT_RATE_LIMIT` | `60` | Per-minute rate limit for text explanations, Q&A, OCR, and video storyboard generation. |
-| `EXPLAIN_IMAGE_RATE_LIMIT` | `20` | Per-minute rate limit for `/api/explain/image`. |
+Animated explainers use an async job queue stored in the `video_jobs` SQLite table. When you click Video, the server returns a job ID right away so you can keep reading while Gemini plans the JSON storyboard. The browser polls until the job completes, fails, or is cancelled. If the server restarts while a job is still running, startup recovery marks that job as failed so you can retry it cleanly. The player draws each beat with SVG and Motion animations and uses the browser's built-in `speechSynthesis` API when you turn on voiceover.
 
----
+## Keyboard shortcuts
 
-## Architecture Overview
+Press `?` anywhere in the app to open the shortcuts dialog.
+
+| Key | Action |
+| --- | --- |
+| `E` | Explain selected text |
+| `V` | Visualize selected text |
+| `W` | Generate an animated explainer for selected text |
+| `Ctrl+K` / `Cmd+K` | Search books, highlights, explanations, and Q&A |
+| `Left` / `Right` | Previous or next page in PDF and EPUB |
+| `Esc` | Close the popover, modal, or drawer |
+| `?` | Open keyboard shortcuts |
+
+## Project layout
 
 ```text
 UnderstandME/
-├── shared/          # Shared TypeScript contracts & validation constants
-│   └── types.ts
-├── server/          # Express API, built-in node:sqlite (FTS5), local file storage, AI pipelines
-│   ├── ai.ts        # Model allowlist (assertAllowedModel) & request sanitizer (stripHttpOptions)
-│   ├── db.ts        # SQLite schema v4, FTS5 sync, video_jobs helpers & startup recovery
-│   ├── documents.ts # Upload, listing, metadata PATCH, Range streaming, progress, export.md / export.zip
-│   ├── epub.ts      # @zip.js/zip.js EPUB validation, metadata & nav/ncx TOC parser
-│   ├── explain.ts   # Grounded SSE text/Q&A, 2-step image pipeline, caching, assets, recent highlights
-│   ├── export.ts    # Markdown & portable ZIP study-pack builder
-│   ├── middleware.ts# CSRF origin guard, security headers, JSON /api error handler
-│   ├── ocr.ts       # On-demand scanned PDF page OCR cached in document_pages + FTS5
-│   ├── pdf.ts       # PDF metadata, outline & scanned needsOcr inspection
-│   ├── search.ts    # Text extraction, idempotent startup backfill, GET /api/search
-│   ├── security.ts  # Magic-byte checks, zip-bomb caps, UUID validation, upload errors
-│   ├── storage.ts   # Atomic writes & UUID-locked path traversal guard inside DATA_DIR
-│   └── video.ts     # Async video_jobs state machine, Zod storyboard planner & curve clamping
-├── src/             # React 19 + Tailwind v4 + Motion frontend (Vite)
-│   ├── components/  # LibraryView, TextReader, PdfReader, EpubReader, ExplanationDrawer, VideoExplainerPlayer, SearchPalette, ExportMenu, SelectionPopover, ShortcutsModal, ErrorBoundary, BookCover, ReadingProgressHairline
-│   ├── hooks/       # usePassageCompanion (highlights, SSE streams, Q&A, video polling, deep links)
-│   ├── lib/         # Highlight overlay, selection locator, SSE parser, heading IDs, PDF worker, cover hash
-│   ├── App.tsx      # Hash routing (#doc=<uuid>&section=<n>&highlight=<uuid>&tab=...), theme sync, lazy readers
-│   ├── index.css    # Tailwind v4 @theme tokens (Light / Sepia / Dark), grain, typography rules
-│   └── main.tsx     # Offline @fontsource-variable font imports
-├── tests/fixtures/  # Minimal pure-TS PDF and EPUB generators for Vitest
-└── server.ts        # Server entrypoint (bundled to dist/server.cjs for production)
+├── shared/
+│   └── types.ts        Shared types and size limits used by client and server
+├── server/
+│   ├── ai.ts           Gemini client setup and model allowlist
+│   ├── db.ts           node:sqlite schema, migrations, FTS5 search, and queries
+│   ├── documents.ts    Upload, metadata, file streaming, progress, delete, and export routes
+│   ├── epub.ts         EPUB validation, metadata, TOC, and chapter text extraction
+│   ├── explain.ts      Text SSE, Q&A follow-up, two-step image pipeline, and asset routes
+│   ├── export.ts       Markdown and portable ZIP study-pack builders
+│   ├── middleware.ts   Security headers, origin check, and JSON error handler
+│   ├── ocr.ts          On-demand PDF page transcription via Gemini
+│   ├── pdf.ts          PDF validation, metadata, outline, and OCR detection
+│   ├── search.ts       FTS5 search endpoint and startup index backfill
+│   ├── security.ts     File validation, hashing, and UUID checks
+│   ├── storage.ts      Atomic writes and path-containment rules inside DATA_DIR
+│   └── video.ts        Async storyboard jobs for animated explainers
+├── src/
+│   ├── components/     Library, readers (TXT/MD, PDF, EPUB), drawer, search palette, and player
+│   ├── hooks/          Shared highlight, streaming, Q&A, and video job state
+│   ├── lib/            Selection locators, highlight overlays, SSE parser, and cover helpers
+│   ├── App.tsx         Hash routing, theme sync, and lazy-loaded readers
+│   ├── index.css       Tailwind theme tokens and reading styles
+│   └── main.tsx        Bundled offline variable fonts
+├── tests/fixtures/     Small pure-TypeScript PDF and EPUB generators for tests
+└── server.ts           Express entrypoint bundled to dist/server.cjs
 ```
 
-### Key API Routes
+## Run it locally
 
-| Method & Route | Purpose |
+### Prerequisites
+
+- Node.js `>= 22.13.0` (required for built-in `node:sqlite`)
+
+### Setup
+
+1. Install dependencies.
+
+```bash
+npm install
+```
+
+2. Create `.env.local` from `.env.example`.
+
+```bash
+# macOS, Linux, or Git Bash
+cp .env.example .env.local
+```
+
+```powershell
+# Windows PowerShell
+Copy-Item .env.example .env.local
+```
+
+3. Add your Gemini API key to `.env.local`.
+
+```env
+GEMINI_API_KEY="your-gemini-api-key"
+```
+
+Reading, search, highlights, and exports work offline. Text explanations, Q&A, OCR, and animated video explainers use `gemini-3.5-flash-lite` and work on a Gemini Free Tier key. Image generation uses `gemini-3.1-flash-lite-image` and requires a billing-enabled Gemini API key. Without billing enabled, the Visual tab shows a setup notice while the rest of the app keeps working.
+
+4. Start the app.
+
+```bash
+# Development server on http://127.0.0.1:3000
+npm run dev
+```
+
+```bash
+# Production build and start
+npm run build
+npm start
+```
+
+## Configuration
+
+The server loads environment variables from `.env.local`, then falls back to `.env`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Required for AI | Gemini API key used only on the server |
+| `HOST` | `127.0.0.1` | Server bind address (localhost only by default) |
+| `PORT` | `3000` | HTTP port |
+| `DATA_DIR` | `./data` | Directory storing `understandme.sqlite`, `uploads/`, and `assets/` |
+| `TRUST_PROXY` | `false` | Express `trust proxy` setting for reverse-proxy deployments |
+| `ALLOWED_ORIGINS` | Empty | Optional comma-separated origins allowed by the mutating-route CSRF guard |
+| `EXPLAIN_TEXT_RATE_LIMIT` | `60` | Per-minute limit for text, Q&A, OCR, and video requests |
+| `EXPLAIN_IMAGE_RATE_LIMIT` | `20` | Per-minute limit for image generation requests |
+
+## API summary
+
+| Route | Purpose |
 | --- | --- |
-| `GET /api/health` | Runtime status (`aiConfigured`, `dbReady`, `storageReady`, `nodeVersion`, `models`). |
-| `GET /api/documents` | List all documents with `highlightCount` ordered by recency. |
-| `POST /api/documents/upload` | Validate, deduplicate (SHA-256), index text, and store `.txt`, `.md`, `.pdf`, or `.epub`. |
-| `GET /api/documents/:id` | Document metadata and TOC (updates `lastOpenedAt` unless `?touch=0`). |
-| `PATCH /api/documents/:id` | Rename document or update author metadata (updates FTS5 index). |
-| `GET /api/documents/:id/file` | Stream document file with `Range` (`206`) support for PDF/EPUB. |
-| `PATCH /api/documents/:id/progress` | Persist reading progress (section/page/chapter and `progressPercent`). |
-| `GET /api/documents/:id/highlights` | Highlights, cached explanations, and Q&A history for a document. |
-| `GET /api/documents/:id/video-jobs` | List Track A video explainer jobs for a document. |
-| `GET /api/documents/:id/export.md` | Download Markdown study pack with highlights, explanations, and Q&A. |
-| `GET /api/documents/:id/export.zip` | Download portable offline ZIP study pack (`notes.md` + bundled image assets). |
-| `GET / POST /api/documents/:id/pages/:page/ocr` | Fetch cached OCR text or transcribe a scanned PDF page into SQLite + FTS5. |
-| `DELETE /api/documents/:id` | Cascade-delete document, highlights, video jobs, FTS5 rows, cached assets, and stored file. |
-| `GET /api/search?q=&documentId=&limit=` | Ranked SQLite FTS5 search with safe structured `snippetParts`. |
-| `GET /api/highlights/recent?limit=6` | Recent study highlights across the library (`hasText`, `hasImage`, `hasVideo`). |
-| `DELETE /api/highlights/:id` | Delete a highlight and clean up associated assets and FTS5 entries. |
-| `POST /api/explain/text` | Grounded SSE text explanation (`simple`, `standard`, `technical`) with SHA-256 cache. |
-| `POST /api/explain/text/followup` | Grounded SSE follow-up Q&A anchored to a highlight. |
-| `POST /api/explain/image` | 2-step visual planner + image asset generation with cache & `regenerate`. |
-| `POST /api/explain/video` | Queue or return cached/in-flight Track A animated SVG storyboard job. |
-| `GET / DELETE /api/explain/video/:jobId` | Poll job status/storyboard or cancel an active job cleanly. |
-| `GET /api/assets/:id` | Serve locally cached generated image assets with `X-Content-Type-Options: nosniff`. |
+| `GET /api/health` | Reports API key status, database status, storage status, Node version, and model names |
+| `GET /api/documents` | Lists documents with reading progress and highlight counts |
+| `POST /api/documents/upload` | Validates, deduplicates, indexes, and stores a `.txt`, `.md`, `.pdf`, or `.epub` file |
+| `GET /api/documents/:id` | Returns document metadata and updates `last_opened_at` |
+| `PATCH /api/documents/:id` | Updates document title or author |
+| `GET /api/documents/:id/file` | Streams the stored document with HTTP Range support for PDF and EPUB |
+| `PATCH /api/documents/:id/progress` | Saves reading progress |
+| `GET /api/documents/:id/highlights` | Returns highlights, saved explanations, and Q&A history |
+| `GET /api/documents/:id/video-jobs` | Returns animated explainer jobs for a document |
+| `GET /api/documents/:id/export.md` | Downloads a Markdown study pack |
+| `GET /api/documents/:id/export.zip` | Downloads a portable ZIP study pack with embedded images |
+| `DELETE /api/documents/:id` | Deletes the document, database records, stored file, and generated image assets |
+| `GET /api/documents/:id/pages/:page/ocr` | Returns cached OCR text for a PDF page |
+| `POST /api/documents/:id/pages/:page/ocr` | Runs Gemini OCR on a rendered PDF page and indexes the text |
+| `GET /api/search?q=...` | Runs FTS5 search across the library or one `documentId` |
+| `GET /api/highlights/recent?limit=6` | Returns recent highlights across the library |
+| `DELETE /api/highlights/:id` | Deletes a highlight and removes its generated image assets |
+| `POST /api/explain/text` | Streams a grounded text explanation over SSE with SHA-256 caching |
+| `POST /api/explain/text/followup` | Streams a follow-up answer anchored to a highlight |
+| `POST /api/explain/image` | Runs the visual planner and image model and saves the image to disk |
+| `GET /api/assets/:id` | Serves a saved image asset by UUID |
+| `POST /api/explain/video` | Returns a cached animated explainer or starts an async planning job |
+| `GET /api/explain/video/:jobId` | Polls an animated explainer job |
+| `DELETE /api/explain/video/:jobId` | Cancels an active animated explainer job |
 
----
+## Security and privacy
+
+- The server binds to `127.0.0.1:3000` by default and has no built-in user authentication. Do not expose it directly to the public internet without adding authentication and HTTPS.
+- Documents, SQLite data, and generated images stay inside `DATA_DIR` (`./data`). File routes accept UUIDs only and reject path traversal.
+- Uploaded files and assets are served with `X-Content-Type-Options: nosniff`. Mutating `/api/*` requests reject cross-origin `Origin` and `Sec-Fetch-Site: cross-site` calls unless listed in `ALLOWED_ORIGINS`.
+- The server enforces a Gemini model allowlist (`assertAllowedModel`) and strips unsafe nested keys (`stripHttpOptions`) from request bodies.
+- Do not commit `.env.local`, `data/`, or personal documents.
 
 ## Scripts
 
-- `npm run dev` — Start Express + Vite dev server on `http://127.0.0.1:3000`
-- `npm run lint` — Run strict TypeScript typecheck (`tsc --noEmit`)
-- `npm test` — Run Vitest unit & integration test suite (`vitest run`)
-- `npm run build` — Build frontend assets and bundle `dist/server.cjs`
-- `npm start` — Run built production server (`node dist/server.cjs`)
-- `npm run clean` — Cross-platform removal of `dist/`
+- `npm run dev` starts the Express and Vite development server.
+- `npm run lint` runs TypeScript typechecking (`tsc --noEmit`).
+- `npm test` runs the Vitest suite.
+- `npm run build` builds the frontend and bundles the server into `dist/server.cjs`.
+- `npm start` runs the production server from `dist/server.cjs`.
+- `npm run clean` deletes `dist/`.
 
----
+## Contributing and license
 
-## Security & Privacy
-
-- **Localhost-only by default**: Server binds to `127.0.0.1:3000` with `Origin` / `Sec-Fetch-Site` CSRF protection and baseline security headers.
-- **Private local storage**: Documents, SQLite database (`understandme.sqlite`), video storyboards, and generated visual assets remain strictly inside `DATA_DIR` (`./data`). No accounts, telemetry, or cloud sync.
-- **Zero background AI calls**: AI requests fire only when you explicitly trigger **Explain**, **Visualize**, **Both**, **Video**, **OCR**, or a **Q&A** message.
-- **Hardened uploads & serving**: Magic-byte validation, 25 MB upload cap, EPUB zip-bomb limits (`5000` entries / `100 MB` uncompressed), `container.xml` traversal checks, UUID-only file lookups (`StorageError` on traversal), and `X-Content-Type-Options: nosniff`.
-- **Model & payload safety**: Server enforces a Gemini model allowlist (`assertAllowedModel`) and strips sensitive nested keys (`stripHttpOptions`, `cachedContent`, etc.) from request bodies.
-
-See [SECURITY.md](SECURITY.md) for reporting vulnerabilities and threat-model details.
-
----
-
-## Roadmap
-
-- **Completed**:
-  - **v0.1.0 (M0–M4.5)**: Multi-format local library, PDF & EPUB readers, grounded Text/Visual/Q&A companion, reading desk UI, Markdown export.
-  - **v0.1.1**: Schema versioning, CSRF guard, metadata editing, TXT/MD scroll continuity, shortcuts modal, ErrorBoundary.
-  - **v0.2.0**: SQLite FTS5 global search (`Ctrl+K`), portable `.zip` study pack, on-demand scanned PDF OCR.
-  - **v0.3.0 (M5)**: Async `video_jobs` state machine + Track A Programmatic Animated SVG Explainer with voiceover & lightbox.
-- **Next**:
-  - **Track B cinematic clips (M6)**: Optional Veo generative video track behind the existing `video_jobs` state machine.
-  - **Active recall**: Flashcards and passage-grounded quizzes generated from saved highlights.
-
----
-
-## Contributing
-
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
-
-## License
-
-Released under the [MIT License](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request and [SECURITY.md](SECURITY.md) for reporting vulnerabilities. Released under the [MIT License](LICENSE).

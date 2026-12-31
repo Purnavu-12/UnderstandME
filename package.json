@@ -1,7 +1,7 @@
 {
   "name": "understandme",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Local-first interactive book and document reader with context-aware, on-demand AI explanations.",
   "license": "MIT",
   "type": "module",
