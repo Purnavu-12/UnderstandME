@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Image, Layers, Sparkles, X } from 'lucide-react';
+import { Film, Image, Layers, Sparkles, X } from 'lucide-react';
 import type { ExplanationAction, SelectionEvent } from '../../shared/types.ts';
 import { computePopoverPosition } from '../lib/selection.ts';
 
@@ -63,6 +63,9 @@ export function SelectionPopover({ selection, onAction, onDismiss }: SelectionPo
         } else if (event.key === 'v' || event.key === 'V') {
           event.preventDefault();
           onAction('visualize');
+        } else if (event.key === 'w' || event.key === 'W') {
+          event.preventDefault();
+          onAction('video');
         }
       }
     };
@@ -104,6 +107,12 @@ export function SelectionPopover({ selection, onAction, onDismiss }: SelectionPo
               icon={<Layers className="h-3.5 w-3.5" />}
               label="Both"
               onClick={() => onAction('both')}
+            />
+            <PopoverButton
+              icon={<Film className="h-3.5 w-3.5" />}
+              label="Video"
+              shortcut="W"
+              onClick={() => onAction('video')}
             />
             <div className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
             <button

@@ -8,7 +8,83 @@ export type ReadingTheme = 'light' | 'sepia' | 'dark';
 
 export type ExplanationModality = 'text' | 'image';
 
-export type ExplanationAction = 'explain' | 'visualize' | 'both';
+export type ExplanationAction = 'explain' | 'visualize' | 'both' | 'video';
+
+export type VideoTrack = 'animated' | 'cinematic';
+
+export type VideoJobStatus = 'queued' | 'planning' | 'completed' | 'failed' | 'cancelled';
+
+export type VideoDiagram =
+  | {
+      kind: 'flow';
+      steps: Array<{ label: string; detail?: string; highlight?: boolean }>;
+    }
+  | {
+      kind: 'cycle';
+      steps: Array<{ label: string; highlight?: boolean }>;
+      centerLabel?: string;
+    }
+  | {
+      kind: 'comparison';
+      leftTitle: string;
+      leftPoints: string[];
+      rightTitle: string;
+      rightPoints: string[];
+    }
+  | {
+      kind: 'timeline';
+      events: Array<{ label: string; note?: string; active?: boolean }>;
+    }
+  | {
+      kind: 'curve';
+      title: string;
+      xLabel: string;
+      yLabel: string;
+      series: Array<{
+        label: string;
+        points: Array<{ x: number; y: number }>;
+        accent?: boolean;
+      }>;
+    };
+
+export interface VideoBeat {
+  id: string;
+  title: string;
+  durationSec: number;
+  narration: string;
+  callout: string;
+  diagram: VideoDiagram;
+}
+
+export interface VideoStoryboard {
+  title: string;
+  summary: string;
+  totalDurationSec: number;
+  beats: VideoBeat[];
+}
+
+export interface VideoJobRecord {
+  id: string;
+  documentId: string;
+  highlightId: string | null;
+  cacheKey: string;
+  track: VideoTrack;
+  status: VideoJobStatus;
+  progressLabel: string | null;
+  storyboard: VideoStoryboard | null;
+  modelUsed: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExplainVideoRequest {
+  documentId: string;
+  locator: TextLocator;
+  surroundingContext: string;
+  track?: VideoTrack;
+  regenerate?: boolean;
+}
 
 export type DocumentPageSource = 'text' | 'pdf' | 'epub' | 'ocr';
 
@@ -95,6 +171,7 @@ export interface RecentHighlightSummary {
   snippet: string;
   hasText: boolean;
   hasImage: boolean;
+  hasVideo: boolean;
   createdAt: string;
 }
 

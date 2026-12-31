@@ -15,6 +15,7 @@ import {
 import { createOcrRouter } from './server/ocr.ts';
 import { backfillSearchIndex, createSearchRouter } from './server/search.ts';
 import { createStorage } from './server/storage.ts';
+import { createVideoRouters } from './server/video.ts';
 
 function getRuntimeDir(): string {
   return typeof __dirname !== 'undefined'
@@ -67,10 +68,15 @@ async function startServer() {
   const storage = createStorage(dataDir);
   storage.ensureStorageReady();
   const db = createDatabase(path.join(dataDir, 'understandme.sqlite'));
+  const recoveredVideos = db.recoverInterruptedVideoJobs();
+  if (recoveredVideos > 0) {
+    console.log(`Recovered ${recoveredVideos} interrupted video job(s).`);
+  }
   const { explainRouter, assetsRouter, highlightsRouter } = createExplainRouters({
     db,
     storage,
   });
+  const { videoExplainRouter, documentVideoJobsRouter } = createVideoRouters({ db });
 
   app.use(securityHeadersMiddleware);
   app.use('/api', createCsrfOriginGuard(process.env.ALLOWED_ORIGINS));
@@ -99,7 +105,9 @@ async function startServer() {
 
   app.use('/api/documents', createDocumentsRouter(db, storage));
   app.use('/api/documents', createOcrRouter({ db }));
+  app.use('/api/documents', documentVideoJobsRouter);
   app.use('/api/search', createSearchRouter(db));
+  app.use('/api/explain/video', videoExplainRouter);
   app.use('/api/explain', explainRouter);
   app.use('/api/assets', assetsRouter);
   app.use('/api/highlights', highlightsRouter);

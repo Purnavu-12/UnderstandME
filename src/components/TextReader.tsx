@@ -585,6 +585,14 @@ export function TextReader({
           followupError={companion.followupError}
           onAskFollowup={(q) => void companion.askFollowup(q)}
           onStopFollowup={companion.stopFollowup}
+          videoJob={companion.videoJob}
+          videoCached={companion.videoCached}
+          videoError={companion.videoError}
+          onGenerateVideo={companion.generateVideo}
+          onRegenerateVideo={companion.regenerateVideo}
+          onCancelVideo={companion.cancelVideo}
+          backgroundVideoJob={companion.backgroundVideoJob}
+          onOpenBackgroundVideo={companion.openBackgroundVideo}
           onDeleteHighlight={companion.deleteActiveHighlight}
           preferredTab={companion.preferredTab}
           onConsumePreferredTab={companion.consumePreferredTab}

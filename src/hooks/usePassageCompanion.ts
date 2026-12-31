@@ -8,6 +8,7 @@ import type {
   ImageStyle,
   SelectionEvent,
   TextLocator,
+  VideoJobRecord,
 } from '../../shared/types.ts';
 import type { CompanionTab, DrawerSectionStatus } from '../components/ExplanationDrawer.tsx';
 import { consumeSseStream } from '../lib/sse.ts';
@@ -110,10 +111,18 @@ export function usePassageCompanion({
   const [followupDraftText, setFollowupDraftText] = useState('');
   const [followupError, setFollowupError] = useState<string | null>(null);
 
+  const [videoJobs, setVideoJobs] = useState<VideoJobRecord[]>([]);
+  const [activeVideoJob, setActiveVideoJob] = useState<VideoJobRecord | null>(null);
+  const [videoCached, setVideoCached] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+
   const textAbortRef = useRef<AbortController | null>(null);
   const imageAbortRef = useRef<AbortController | null>(null);
   const followupAbortRef = useRef<AbortController | null>(null);
+  const videoPollTimerRef = useRef<number | null>(null);
   const consumedHighlightRef = useRef<string | null>(null);
+  const activeContextRef = useRef<ActiveCompanionContext | null>(null);
+  activeContextRef.current = activeContext;
 
   const abortAll = useCallback(() => {
     textAbortRef.current?.abort();
@@ -134,6 +143,27 @@ export function usePassageCompanion({
       // ignore transient error
     }
   }, [documentId]);
+
+  const refreshVideoJobs = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(documentId)}/video-jobs`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { jobs: VideoJobRecord[] };
+      setVideoJobs(data.jobs);
+    } catch {
+      // ignore transient error
+    }
+  }, [documentId]);
+
+  const upsertVideoJobInList = useCallback((job: VideoJobRecord) => {
+    setVideoJobs((prev) => {
+      const idx = prev.findIndex((item) => item.id === job.id);
+      if (idx === -1) return [job, ...prev];
+      const next = [...prev];
+      next[idx] = job;
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     try {
@@ -162,12 +192,39 @@ export function usePassageCompanion({
     setFollowupStatus('idle');
     setFollowupDraftText('');
     setFollowupError(null);
+    setVideoJobs([]);
+    setActiveVideoJob(null);
+    setVideoCached(false);
+    setVideoError(null);
+    if (videoPollTimerRef.current !== null) {
+      window.clearInterval(videoPollTimerRef.current);
+      videoPollTimerRef.current = null;
+    }
     void refreshHighlights();
+    void refreshVideoJobs();
 
     return () => {
       abortAll();
+      if (videoPollTimerRef.current !== null) {
+        window.clearInterval(videoPollTimerRef.current);
+        videoPollTimerRef.current = null;
+      }
     };
-  }, [documentId, abortAll, refreshHighlights]);
+  }, [documentId, abortAll, refreshHighlights, refreshVideoJobs]);
+
+  // Attach cached video job if videoJobs finishes loading after openSavedHighlight ran.
+  useEffect(() => {
+    const highlightId = activeContext?.highlightId;
+    if (!highlightId || activeVideoJob) return;
+    const match =
+      videoJobs.find((j) => j.highlightId === highlightId && j.status === 'completed') ??
+      videoJobs.find((j) => j.highlightId === highlightId) ??
+      null;
+    if (match) {
+      setActiveVideoJob(match);
+      setVideoCached(match.status === 'completed');
+    }
+  }, [activeContext?.highlightId, activeVideoJob, videoJobs]);
 
   const runTextExplain = useCallback(
     async (ctx: ActiveCompanionContext, targetLevel: ExplanationLevel) => {
@@ -288,6 +345,131 @@ export function usePassageCompanion({
     [documentId, refreshHighlights],
   );
 
+  // Non-blocking 1200ms polling for any active queued/planning video jobs.
+  const backgroundVideoJob =
+    (activeVideoJob &&
+    (activeVideoJob.status === 'queued' || activeVideoJob.status === 'planning')
+      ? activeVideoJob
+      : null) ??
+    videoJobs.find((j) => j.status === 'queued' || j.status === 'planning') ??
+    null;
+
+  useEffect(() => {
+    const pollingJobIds = Array.from(
+      new Set(
+        [
+          ...(activeVideoJob ? [activeVideoJob] : []),
+          ...videoJobs,
+        ]
+          .filter((job) => job.status === 'queued' || job.status === 'planning')
+          .map((job) => job.id),
+      ),
+    );
+
+    if (pollingJobIds.length === 0) {
+      if (videoPollTimerRef.current !== null) {
+        window.clearInterval(videoPollTimerRef.current);
+        videoPollTimerRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const pollOnce = async () => {
+      for (const jobId of pollingJobIds) {
+        try {
+          const res = await fetch(`/api/explain/video/${encodeURIComponent(jobId)}`);
+          if (!res.ok || cancelled) continue;
+          const data = (await res.json()) as { job: VideoJobRecord };
+          if (cancelled) return;
+          upsertVideoJobInList(data.job);
+          setActiveVideoJob((prev) => {
+            if (prev?.id === data.job.id) return data.job;
+            const ctxHighlightId = activeContextRef.current?.highlightId;
+            if (ctxHighlightId && data.job.highlightId === ctxHighlightId) {
+              return data.job;
+            }
+            return prev;
+          });
+          if (data.job.status === 'completed') {
+            void refreshHighlights();
+          }
+        } catch {
+          // ignore transient poll error
+        }
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void pollOnce();
+    }, 1200);
+    videoPollTimerRef.current = timer;
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      if (videoPollTimerRef.current === timer) {
+        videoPollTimerRef.current = null;
+      }
+    };
+  }, [activeVideoJob, videoJobs, upsertVideoJobInList, refreshHighlights]);
+
+  const runVideoExplain = useCallback(
+    async (ctx: ActiveCompanionContext, regenerate = false) => {
+      setVideoError(null);
+      setVideoCached(false);
+      try {
+        const res = await fetch('/api/explain/video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            documentId,
+            locator: ctx.locator,
+            surroundingContext: ctx.surroundingContext,
+            track: 'animated',
+            regenerate,
+          }),
+        });
+
+        if (!res.ok) {
+          throw new Error(await readErrorMessage(res, 'Failed to start video explainer'));
+        }
+
+        const payload = (await res.json()) as { job: VideoJobRecord; cached: boolean };
+        upsertVideoJobInList(payload.job);
+        setActiveVideoJob(payload.job);
+        setVideoCached(Boolean(payload.cached));
+        if (payload.job.highlightId) {
+          setActiveContext((prev) =>
+            prev ? { ...prev, highlightId: payload.job.highlightId } : prev,
+          );
+          void refreshHighlights();
+        }
+      } catch (err) {
+        setVideoError(err instanceof Error ? err.message : 'Failed to start video explainer.');
+      }
+    },
+    [documentId, upsertVideoJobInList, refreshHighlights],
+  );
+
+  const cancelVideoJob = useCallback(async () => {
+    const job = activeVideoJob;
+    if (!job) return;
+    try {
+      const res = await fetch(`/api/explain/video/${encodeURIComponent(job.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res, 'Failed to cancel video job'));
+      }
+      const payload = (await res.json()) as { job: VideoJobRecord };
+      upsertVideoJobInList(payload.job);
+      setActiveVideoJob(payload.job);
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : 'Failed to cancel video job.');
+    }
+  }, [activeVideoJob, upsertVideoJobInList]);
+
   const openSavedHighlight = useCallback(
     (saved: HighlightWithExplanations) => {
       abortAll();
@@ -349,8 +531,16 @@ export function usePassageCompanion({
       setFollowupStatus('idle');
       setFollowupDraftText('');
       setFollowupError(null);
+
+      const savedVideo =
+        videoJobs.find((j) => j.highlightId === saved.id && j.status === 'completed') ??
+        videoJobs.find((j) => j.highlightId === saved.id) ??
+        null;
+      setActiveVideoJob(savedVideo);
+      setVideoCached(savedVideo?.status === 'completed');
+      setVideoError(null);
     },
-    [abortAll, onNavigateToHighlightSection],
+    [abortAll, onNavigateToHighlightSection, videoJobs],
   );
 
   // Deep-link support: auto-open a requested highlight once highlights load (zero extra AI calls).
@@ -399,6 +589,12 @@ export function usePassageCompanion({
       setImageRecord(null);
       setImageCached(false);
       setImageError(null);
+      setActiveVideoJob(null);
+      setVideoCached(false);
+      setVideoError(null);
+      if (action === 'video') {
+        setPreferredTab('video');
+      }
 
       clearSelection?.();
 
@@ -418,11 +614,14 @@ export function usePassageCompanion({
         if (action === 'visualize' || action === 'both') {
           void runImageExplain(ctx, style, false);
         }
+        if (action === 'video') {
+          void runVideoExplain(ctx, false);
+        }
       };
 
       void start();
     },
-    [popoverSelection, abortAll, enrichContext, runTextExplain, runImageExplain, level, style],
+    [popoverSelection, abortAll, enrichContext, runTextExplain, runImageExplain, runVideoExplain, level, style],
   );
 
   const askFollowup = useCallback(
@@ -508,9 +707,27 @@ export function usePassageCompanion({
     }
     abortAll();
     setHighlights((prev) => prev.filter((h) => h.id !== id));
+    setVideoJobs((prev) => prev.filter((j) => j.highlightId !== id));
+    setActiveVideoJob((prev) => (prev?.highlightId === id ? null : prev));
     setDrawerOpen(false);
     setActiveContext(null);
   }, [activeContext?.highlightId, abortAll]);
+
+  const openBackgroundVideo = useCallback(() => {
+    const job = backgroundVideoJob;
+    if (!job) return;
+    if (job.highlightId) {
+      const saved = highlights.find((h) => h.id === job.highlightId);
+      if (saved) {
+        setPreferredTab('video');
+        openSavedHighlight(saved);
+        return;
+      }
+    }
+    setActiveVideoJob(job);
+    setPreferredTab('video');
+    setDrawerOpen(true);
+  }, [backgroundVideoJob, highlights, openSavedHighlight]);
 
   const closeDrawer = useCallback(() => {
     abortAll();
@@ -546,6 +763,20 @@ export function usePassageCompanion({
     followupStatus,
     followupDraftText,
     followupError,
+    videoJob: activeVideoJob,
+    videoCached,
+    videoError,
+    backgroundVideoJob,
+    generateVideo: () => {
+      if (activeContext) void runVideoExplain(activeContext, false);
+    },
+    regenerateVideo: () => {
+      if (activeContext) void runVideoExplain(activeContext, true);
+    },
+    cancelVideo: () => {
+      void cancelVideoJob();
+    },
+    openBackgroundVideo,
     abortAll,
     openSavedHighlight,
     triggerActionFromPopover,

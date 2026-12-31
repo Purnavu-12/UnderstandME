@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   Database,
   FileText,
+  Film,
   HardDrive,
   Highlighter,
   Image as ImageIcon,
@@ -973,6 +974,11 @@ export function LibraryView({
                           {h.hasImage && (
                             <span title="Saved visual explanation" className="inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--surface-subtle)]">
                               <ImageIcon className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                          {h.hasVideo && (
+                            <span title="Saved animated video explainer" className="inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--surface-subtle)]">
+                              <Film className="h-2.5 w-2.5" />
                             </span>
                           )}
                         </div>

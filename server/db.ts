@@ -18,9 +18,13 @@ import type {
   SearchSnippetPart,
   TextLocator,
   TocEntry,
+  VideoJobRecord,
+  VideoJobStatus,
+  VideoStoryboard,
+  VideoTrack,
 } from '../shared/types.ts';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const SNIPPET_START = '\u0001';
 const SNIPPET_END = '\u0002';
@@ -130,7 +134,23 @@ interface RecentHighlightRow {
   exact: string;
   has_text: number;
   has_image: number;
+  has_video: number;
   created_at: string;
+}
+
+interface VideoJobRow {
+  id: string;
+  document_id: string;
+  highlight_id: string | null;
+  cache_key: string;
+  track: string;
+  status: string;
+  progress_label: string | null;
+  storyboard_json: string | null;
+  model_used: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 interface HighlightRow {
@@ -215,6 +235,28 @@ export interface InsertExplanationMessageInput {
   contentMd: string;
 }
 
+export interface CreateVideoJobInput {
+  id?: string;
+  documentId: string;
+  highlightId?: string | null;
+  cacheKey: string;
+  track: VideoTrack;
+  status?: VideoJobStatus;
+  progressLabel?: string | null;
+  storyboard?: VideoStoryboard | null;
+  modelUsed?: string | null;
+  errorMessage?: string | null;
+}
+
+export interface UpdateVideoJobInput {
+  highlightId?: string | null;
+  status?: VideoJobStatus;
+  progressLabel?: string | null;
+  storyboard?: VideoStoryboard | null;
+  modelUsed?: string | null;
+  errorMessage?: string | null;
+}
+
 export interface DatabaseService {
   readonly dbPath: string;
   isReady(): boolean;
@@ -272,6 +314,13 @@ export interface DatabaseService {
     options?: { documentId?: string; limit?: number },
   ): SearchResultItem[];
   syncMissingAnnotationsToSearchIndex(): number;
+  getVideoJobById(id: string): VideoJobRecord | null;
+  getVideoJobByCacheKey(cacheKey: string): VideoJobRecord | null;
+  createVideoJob(input: CreateVideoJobInput): VideoJobRecord;
+  updateVideoJob(id: string, updates: UpdateVideoJobInput): VideoJobRecord | null;
+  listVideoJobsForDocument(documentId: string): VideoJobRecord[];
+  deleteVideoJob(id: string): boolean;
+  recoverInterruptedVideoJobs(): number;
   close(): void;
 }
 
@@ -319,8 +368,46 @@ function mapRecentHighlight(row: RecentHighlightRow): RecentHighlightSummary {
     snippet: makeHighlightSnippet(row.exact),
     hasText: Boolean(row.has_text),
     hasImage: Boolean(row.has_image),
+    hasVideo: Boolean(row.has_video),
     createdAt: row.created_at,
   };
+}
+
+function parseStoryboard(raw: string | null): VideoStoryboard | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as VideoStoryboard;
+    return parsed && Array.isArray(parsed.beats) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function mapVideoJob(row: VideoJobRow): VideoJobRecord {
+  return {
+    id: row.id,
+    documentId: row.document_id,
+    highlightId: row.highlight_id,
+    cacheKey: row.cache_key,
+    track: (row.track === 'cinematic' ? 'cinematic' : 'animated') as VideoTrack,
+    status: row.status as VideoJobStatus,
+    progressLabel: row.progress_label,
+    storyboard: parseStoryboard(row.storyboard_json),
+    modelUsed: row.model_used,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function formatStoryboardForSearch(storyboard: VideoStoryboard): string {
+  const parts = [storyboard.title, storyboard.summary];
+  for (const beat of storyboard.beats) {
+    if (beat.title) parts.push(beat.title);
+    if (beat.callout) parts.push(beat.callout);
+    if (beat.narration) parts.push(beat.narration);
+  }
+  return parts.map((p) => p.trim()).filter(Boolean).join(' ').trim();
 }
 
 function mapRecord(row: DocumentRow): DocumentRecord {
@@ -463,6 +550,29 @@ export function createDatabase(dbPath: string): DatabaseService {
       content,
       tokenize='porter unicode61'
     );
+
+    CREATE TABLE IF NOT EXISTS video_jobs (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      highlight_id TEXT,
+      cache_key TEXT NOT NULL UNIQUE,
+      track TEXT NOT NULL CHECK (track IN ('animated', 'cinematic')),
+      status TEXT NOT NULL CHECK (status IN ('queued', 'planning', 'completed', 'failed', 'cancelled')),
+      progress_label TEXT,
+      storyboard_json TEXT,
+      model_used TEXT,
+      error_message TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+      FOREIGN KEY (highlight_id) REFERENCES highlights(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_video_jobs_doc
+      ON video_jobs(document_id, updated_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_video_jobs_highlight
+      ON video_jobs(highlight_id);
   `);
 
   // Idempotent schema migrations tracked via PRAGMA user_version
@@ -512,7 +622,8 @@ export function createDatabase(dbPath: string): DatabaseService {
     SELECT h.id, h.document_id, d.title AS document_title, d.format AS document_format,
            h.section, h.exact, h.created_at,
            EXISTS(SELECT 1 FROM explanations e WHERE e.highlight_id = h.id AND e.modality = 'text') AS has_text,
-           EXISTS(SELECT 1 FROM explanations e WHERE e.highlight_id = h.id AND e.modality = 'image') AS has_image
+           EXISTS(SELECT 1 FROM explanations e WHERE e.highlight_id = h.id AND e.modality = 'image') AS has_image,
+           EXISTS(SELECT 1 FROM video_jobs v WHERE v.highlight_id = h.id AND v.status = 'completed') AS has_video
     FROM highlights h
     INNER JOIN documents d ON d.id = h.document_id
     ORDER BY h.created_at DESC, h.rowid DESC
@@ -742,6 +853,69 @@ export function createDatabase(dbPath: string): DatabaseService {
     SELECT COUNT(*) AS count FROM search_index WHERE kind = ? AND highlight_id = ?
   `);
 
+  const stmtGetVideoJobById = db.prepare(`
+    SELECT id, document_id, highlight_id, cache_key, track, status, progress_label,
+           storyboard_json, model_used, error_message, created_at, updated_at
+    FROM video_jobs
+    WHERE id = ?
+  `);
+
+  const stmtGetVideoJobByCacheKey = db.prepare(`
+    SELECT id, document_id, highlight_id, cache_key, track, status, progress_label,
+           storyboard_json, model_used, error_message, created_at, updated_at
+    FROM video_jobs
+    WHERE cache_key = ?
+  `);
+
+  const stmtListVideoJobsForDoc = db.prepare(`
+    SELECT id, document_id, highlight_id, cache_key, track, status, progress_label,
+           storyboard_json, model_used, error_message, created_at, updated_at
+    FROM video_jobs
+    WHERE document_id = ?
+    ORDER BY updated_at DESC, created_at DESC
+  `);
+
+  const stmtListCompletedVideoJobsForHighlight = db.prepare(`
+    SELECT id, document_id, highlight_id, cache_key, track, status, progress_label,
+           storyboard_json, model_used, error_message, created_at, updated_at
+    FROM video_jobs
+    WHERE highlight_id = ? AND status = 'completed' AND storyboard_json IS NOT NULL
+    ORDER BY updated_at DESC
+  `);
+
+  const stmtInsertVideoJob = db.prepare(`
+    INSERT INTO video_jobs (
+      id, document_id, highlight_id, cache_key, track, status, progress_label,
+      storyboard_json, model_used, error_message, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const stmtUpdateVideoJob = db.prepare(`
+    UPDATE video_jobs
+    SET highlight_id = ?,
+        status = ?,
+        progress_label = ?,
+        storyboard_json = ?,
+        model_used = ?,
+        error_message = ?,
+        updated_at = ?
+    WHERE id = ?
+  `);
+
+  const stmtDeleteVideoJob = db.prepare(`
+    DELETE FROM video_jobs WHERE id = ?
+  `);
+
+  const stmtRecoverVideoJobs = db.prepare(`
+    UPDATE video_jobs
+    SET status = 'failed',
+        progress_label = 'Interrupted',
+        error_message = ?,
+        updated_at = ?
+    WHERE status IN ('queued', 'planning')
+  `);
+
   const stmtSearchAll = db.prepare(`
     SELECT search_index.kind, search_index.document_id, d.title AS document_title, d.format AS document_format,
            search_index.highlight_id, search_index.section,
@@ -778,6 +952,24 @@ export function createDatabase(dbPath: string): DatabaseService {
         .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
         .join(' ')
         .trim();
+      if (text) {
+        stmtInsertSearch.run(
+          'explanation',
+          doc.id,
+          highlightId,
+          highlight.section,
+          doc.title,
+          text,
+        );
+      }
+    }
+    const videoRows = stmtListCompletedVideoJobsForHighlight.all(
+      highlightId,
+    ) as unknown as VideoJobRow[];
+    for (const row of videoRows) {
+      const storyboard = parseStoryboard(row.storyboard_json);
+      if (!storyboard) continue;
+      const text = formatStoryboardForSearch(storyboard);
       if (text) {
         stmtInsertSearch.run(
           'explanation',
@@ -1229,7 +1421,12 @@ export function createDatabase(dbPath: string): DatabaseService {
         const eCount = Number(
           (stmtCountSearchForHighlightKind.get('explanation', h.id) as { count: number }).count,
         );
-        if (eCount === 0 && h.explanations.some((e) => e.contentMd || e.caption)) {
+        const hasCompletedVideo =
+          (stmtListCompletedVideoJobsForHighlight.all(h.id) as unknown as VideoJobRow[]).length > 0;
+        if (
+          eCount === 0 &&
+          (h.explanations.some((e) => e.contentMd || e.caption) || hasCompletedVideo)
+        ) {
           syncHighlightExplanationsToSearch(h.id);
           synced += 1;
         }
@@ -1243,6 +1440,99 @@ export function createDatabase(dbPath: string): DatabaseService {
       }
     }
     return synced;
+  }
+
+  function getVideoJobById(id: string): VideoJobRecord | null {
+    const row = stmtGetVideoJobById.get(id) as unknown as VideoJobRow | undefined;
+    return row ? mapVideoJob(row) : null;
+  }
+
+  function getVideoJobByCacheKey(cacheKey: string): VideoJobRecord | null {
+    const row = stmtGetVideoJobByCacheKey.get(cacheKey) as unknown as VideoJobRow | undefined;
+    return row ? mapVideoJob(row) : null;
+  }
+
+  function createVideoJob(input: CreateVideoJobInput): VideoJobRecord {
+    const id = input.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    const status = input.status ?? 'queued';
+    stmtInsertVideoJob.run(
+      id,
+      input.documentId,
+      input.highlightId ?? null,
+      input.cacheKey,
+      input.track,
+      status,
+      input.progressLabel ?? null,
+      input.storyboard ? JSON.stringify(input.storyboard) : null,
+      input.modelUsed ?? null,
+      input.errorMessage ?? null,
+      now,
+      now,
+    );
+    const created = getVideoJobById(id)!;
+    if (created.status === 'completed' && created.highlightId && created.storyboard) {
+      syncHighlightExplanationsToSearch(created.highlightId);
+    }
+    return created;
+  }
+
+  function updateVideoJob(id: string, updates: UpdateVideoJobInput): VideoJobRecord | null {
+    const existing = getVideoJobById(id);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const nextHighlightId =
+      updates.highlightId !== undefined ? updates.highlightId : existing.highlightId;
+    const nextStatus = updates.status !== undefined ? updates.status : existing.status;
+    const nextProgressLabel =
+      updates.progressLabel !== undefined ? updates.progressLabel : existing.progressLabel;
+    const nextStoryboard =
+      updates.storyboard !== undefined ? updates.storyboard : existing.storyboard;
+    const nextModelUsed = updates.modelUsed !== undefined ? updates.modelUsed : existing.modelUsed;
+    const nextErrorMessage =
+      updates.errorMessage !== undefined ? updates.errorMessage : existing.errorMessage;
+
+    stmtUpdateVideoJob.run(
+      nextHighlightId,
+      nextStatus,
+      nextProgressLabel,
+      nextStoryboard ? JSON.stringify(nextStoryboard) : null,
+      nextModelUsed,
+      nextErrorMessage,
+      now,
+      id,
+    );
+
+    const updated = getVideoJobById(id);
+    if (updated?.highlightId && (updated.status === 'completed' || existing.status === 'completed')) {
+      syncHighlightExplanationsToSearch(updated.highlightId);
+    }
+    return updated;
+  }
+
+  function listVideoJobsForDocument(documentId: string): VideoJobRecord[] {
+    const rows = stmtListVideoJobsForDoc.all(documentId) as unknown as VideoJobRow[];
+    return rows.map(mapVideoJob);
+  }
+
+  function deleteVideoJob(id: string): boolean {
+    const existing = getVideoJobById(id);
+    if (!existing) return false;
+    const result = stmtDeleteVideoJob.run(id);
+    const deleted = Number(result.changes) > 0;
+    if (deleted && existing.highlightId && existing.status === 'completed') {
+      syncHighlightExplanationsToSearch(existing.highlightId);
+    }
+    return deleted;
+  }
+
+  function recoverInterruptedVideoJobs(): number {
+    const now = new Date().toISOString();
+    const result = stmtRecoverVideoJobs.run(
+      'Video generation was interrupted by a server restart. Please retry.',
+      now,
+    );
+    return Number(result.changes);
   }
 
   function close(): void {
@@ -1282,6 +1572,13 @@ export function createDatabase(dbPath: string): DatabaseService {
     upsertDocumentPages,
     search,
     syncMissingAnnotationsToSearchIndex,
+    getVideoJobById,
+    getVideoJobByCacheKey,
+    createVideoJob,
+    updateVideoJob,
+    listVideoJobsForDocument,
+    deleteVideoJob,
+    recoverInterruptedVideoJobs,
     close,
   };
 }

@@ -517,6 +517,7 @@ describe('server/explain', () => {
       section: 0,
       hasText: false,
       hasImage: true,
+      hasVideo: false,
     });
 
     const recentAllRes = await fetch(`${baseUrl}/api/highlights/recent?limit=99`);
@@ -526,6 +527,7 @@ describe('server/explain', () => {
     expect(recentAll.highlights[1].id).toBe(h1.id);
     expect(recentAll.highlights[1].hasText).toBe(true);
     expect(recentAll.highlights[1].hasImage).toBe(false);
+    expect(recentAll.highlights[1].hasVideo).toBe(false);
     expect(recentAll.highlights[1].snippet.length).toBeLessThanOrEqual(142);
 
     const recentZeroRes = await fetch(`${baseUrl}/api/highlights/recent?limit=0`);

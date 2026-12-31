@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import {
   AlertTriangle,
   Download,
+  Film,
   Image as ImageIcon,
   Loader2,
   Maximize2,
@@ -20,11 +21,13 @@ import type {
   ExplanationMessage,
   ExplanationRecord,
   ImageStyle,
+  VideoJobRecord,
 } from '../../shared/types.ts';
+import { VideoExplainerPlayer } from './VideoExplainerPlayer.tsx';
 
 export type DrawerSectionStatus = 'idle' | 'loading' | 'streaming' | 'ready' | 'error';
 
-export type CompanionTab = 'text' | 'visual' | 'qa';
+export type CompanionTab = 'text' | 'visual' | 'qa' | 'video';
 
 export interface ExplanationDrawerProps {
   open: boolean;
@@ -63,6 +66,16 @@ export interface ExplanationDrawerProps {
   followupError: string | null;
   onAskFollowup: (question: string) => void;
   onStopFollowup: () => void;
+
+  // Video explainer state (Track A)
+  videoJob: VideoJobRecord | null;
+  videoCached: boolean;
+  videoError: string | null;
+  onGenerateVideo: () => void;
+  onRegenerateVideo: () => void;
+  onCancelVideo: () => void;
+  backgroundVideoJob?: VideoJobRecord | null;
+  onOpenBackgroundVideo?: () => void;
 
   // Delete highlight
   onDeleteHighlight: () => Promise<void>;
@@ -124,6 +137,14 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
     followupError,
     onAskFollowup,
     onStopFollowup,
+    videoJob,
+    videoCached,
+    videoError,
+    onGenerateVideo,
+    onRegenerateVideo,
+    onCancelVideo,
+    backgroundVideoJob,
+    onOpenBackgroundVideo,
     onDeleteHighlight,
     preferredTab,
     onConsumePreferredTab,
@@ -234,31 +255,44 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
   };
 
   const isLongQuote = selectionText.length > 165;
+  const isVideoGenerating =
+    videoJob?.status === 'queued' || videoJob?.status === 'planning';
+
   const isCachedBadgeVisible =
     (activeTab === 'text' && textCached && textStatus === 'ready') ||
-    (activeTab === 'visual' && imageCached && imageStatus === 'ready');
+    (activeTab === 'visual' && imageCached && imageStatus === 'ready') ||
+    (activeTab === 'video' && videoCached && videoJob?.status === 'completed');
 
   const tabs: Array<{
     id: CompanionTab;
     label: string;
     hasDot: boolean;
+    isPulsing?: boolean;
     count?: number;
   }> = [
     {
       id: 'text',
       label: 'Text',
       hasDot: textStatus === 'ready' || textStatus === 'streaming' || textStatus === 'loading',
+      isPulsing: textStatus === 'streaming' || textStatus === 'loading',
     },
     {
       id: 'visual',
       label: 'Visual',
       hasDot: imageStatus === 'ready' || imageStatus === 'loading',
+      isPulsing: imageStatus === 'loading',
     },
     {
       id: 'qa',
       label: 'Q&A',
       hasDot: false,
       count: messages.length > 0 ? messages.length : undefined,
+    },
+    {
+      id: 'video',
+      label: 'Video',
+      hasDot: videoJob?.status === 'completed' || isVideoGenerating,
+      isPulsing: isVideoGenerating,
     },
   ];
 
@@ -288,8 +322,7 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
               <span
                 aria-hidden="true"
                 className={`h-1.5 w-1.5 rounded-full ${
-                  (tab.id === 'text' && (textStatus === 'streaming' || textStatus === 'loading')) ||
-                  (tab.id === 'visual' && imageStatus === 'loading')
+                  tab.isPulsing
                     ? 'animate-pulse bg-[var(--reader-signal)]'
                     : 'bg-emerald-500'
                 }`}
@@ -410,7 +443,7 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
         </div>
       </div>
 
-      {/* Tabbed deck switcher (Phase 2 ready for Video tab) */}
+      {/* Tabbed deck switcher */}
       {renderTabBar(layoutPrefix)}
 
       {/* Optional missing API key notice */}
@@ -781,6 +814,128 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
               <div ref={qaEndRef} />
             </motion.div>
           )}
+
+          {activeTab === 'video' && (
+            <motion.div
+              key="tab-video"
+              role="tabpanel"
+              aria-label="Animated video explainer"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16 }}
+              className="space-y-4"
+            >
+              {isVideoGenerating && videoJob && (
+                <div className="rounded-xl border border-[var(--reader-border)] bg-[var(--reader-subtle)]/55 p-4 text-xs">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[var(--reader-signal)]" />
+                      <div>
+                        <p className="font-semibold text-[var(--reader-ink)]">
+                          {videoJob.progressLabel || 'Designing animated storyboard…'}
+                        </p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[var(--reader-muted)]">
+                          Status: <span className="font-mono">{videoJob.status}</span>. You can
+                          close this drawer and keep reading while it finishes.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onCancelVideo}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--reader-border)] bg-[var(--reader-surface)] px-2.5 text-[11px] font-medium text-[var(--reader-ink)] hover:bg-[var(--reader-code-bg)]"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current text-[var(--reader-signal)]" />
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--reader-border)]/70">
+                    <div
+                      className="h-full animate-pulse rounded-full bg-[var(--brand-accent)] transition-all duration-300"
+                      style={{ width: videoJob.status === 'planning' ? '62%' : '26%' }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!isVideoGenerating && videoJob?.status === 'completed' && videoJob.storyboard && (
+                <div className="space-y-3">
+                  <VideoExplainerPlayer storyboard={videoJob.storyboard} />
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--reader-border)]/70 pt-3">
+                    <span className="font-mono text-[10px] text-[var(--reader-muted)]">
+                      {videoJob.modelUsed || 'animated storyboard'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onRegenerateVideo}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--reader-border)] px-3 py-1.5 text-[11px] font-medium text-[var(--reader-ink)] hover:bg-[var(--reader-code-bg)]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Regenerate
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {!isVideoGenerating && (videoJob?.status === 'failed' || videoError) && (
+                <div className="rounded-xl border border-red-300/70 bg-red-50/90 p-3.5 text-xs text-red-950">
+                  <p className="leading-relaxed">
+                    {videoError || videoJob?.errorMessage || 'Failed to generate video explainer.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onGenerateVideo}
+                    className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-red-700 px-3 py-1.5 font-semibold text-white hover:bg-red-800"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {!isVideoGenerating && videoJob?.status === 'cancelled' && !videoError && (
+                <div className="rounded-xl border border-dashed border-[var(--reader-border)] bg-[var(--reader-subtle)]/40 px-4 py-8 text-center">
+                  <Film className="mx-auto h-5 w-5 text-[var(--reader-muted)]" />
+                  <p className="mt-2.5 text-xs font-medium text-[var(--reader-ink)]">
+                    Video generation cancelled
+                  </p>
+                  <p className="mt-1 text-[11px] text-[var(--reader-muted)]">
+                    Generate a fresh animated storyboard whenever you are ready.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onGenerateVideo}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--reader-ink)] px-4 py-2 text-xs font-semibold text-[var(--reader-bg)] hover:opacity-90"
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    Generate again
+                  </button>
+                </div>
+              )}
+
+              {!videoJob && !videoError && (
+                <div className="rounded-xl border border-dashed border-[var(--reader-border)] bg-[var(--reader-subtle)]/40 px-4 py-10 text-center">
+                  <Film className="mx-auto h-5 w-5 text-[var(--reader-muted)]" />
+                  <p className="mt-2.5 text-xs font-medium text-[var(--reader-ink)]">
+                    Animated SVG storyboard explainer
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--reader-muted)]">
+                    Turns this passage into a short narrated sequence of animated diagrams using
+                    your text model.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onGenerateVideo}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--reader-ink)] px-4 py-2 text-xs font-semibold text-[var(--reader-bg)] hover:opacity-90"
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    Generate Video
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          )}
         </AnimatePresence>
       </div>
 
@@ -885,6 +1040,29 @@ export function ExplanationDrawer(props: ExplanationDrawerProps) {
             </motion.div>
           </>
         )}
+      </AnimatePresence>
+
+      {/* Subtle floating pill when a video job is running in background while drawer is closed */}
+      <AnimatePresence>
+        {!open &&
+          backgroundVideoJob &&
+          (backgroundVideoJob.status === 'queued' || backgroundVideoJob.status === 'planning') &&
+          onOpenBackgroundVideo && (
+            <motion.button
+              type="button"
+              initial={{ opacity: 0, y: 12, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.96 }}
+              onClick={onOpenBackgroundVideo}
+              className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full border border-[var(--reader-border)] bg-[var(--reader-surface)] px-3.5 py-2 text-xs font-medium text-[var(--reader-ink)] shadow-lg hover:border-[var(--brand-accent)]"
+            >
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 animate-pulse rounded-full bg-[var(--reader-signal)]"
+              />
+              <span>{backgroundVideoJob.progressLabel || 'Generating video…'}</span>
+            </motion.button>
+          )}
       </AnimatePresence>
 
       {/* Image zoom lightbox */}

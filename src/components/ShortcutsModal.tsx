@@ -11,6 +11,7 @@ const SHORTCUTS: Array<{ keys: string[]; label: string; context: string }> = [
   { keys: ['Ctrl+K', '⌘K'], label: 'Search books & notes', context: 'Everywhere' },
   { keys: ['E'], label: 'Explain selected passage', context: 'With text selected' },
   { keys: ['V'], label: 'Visualize selected passage', context: 'With text selected' },
+  { keys: ['W'], label: 'Generate animated video explainer', context: 'With text selected' },
   { keys: ['Esc'], label: 'Dismiss popover, modal, or drawer', context: 'Everywhere' },
   { keys: ['←', '→'], label: 'Previous / next page or chapter', context: 'PDF & EPUB' },
   { keys: ['?'], label: 'Toggle keyboard shortcuts', context: 'Everywhere' },

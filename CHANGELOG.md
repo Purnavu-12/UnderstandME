@@ -4,6 +4,34 @@ All notable changes to **UnderstandME** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-31
+
+Wave 3 (M5) introduces the async `video_jobs` state machine and **Track A Programmatic Animated Explainer** — structured SVG/Motion storyboards with synced narration and optional browser `speechSynthesis` voiceover, working on a Free Tier `GEMINI_API_KEY` (`gemini-3.5-flash-lite`) with zero new dependencies.
+
+### Added
+- **Schema migration (`PRAGMA user_version = 4`) & video job persistence (`shared/types.ts`, `server/db.ts`)**:
+  - Added `VideoTrack`, `VideoJobStatus`, `VideoBeat`, `VideoDiagram` (`flow`, `cycle`, `comparison`, `timeline`, `curve`), `VideoStoryboard`, `VideoJobRecord`, and `ExplainVideoRequest`.
+  - Added `video_jobs` table (`id` UUID PK, `document_id` FK cascade, `highlight_id` nullable FK cascade, `cache_key` UNIQUE, `track`, `status`, `progress_label`, `storyboard_json`, `model_used`, `error_message`, `created_at`, `updated_at`) with indexes on `document_id` and `highlight_id`.
+  - Added DB helpers (`getVideoJobById`, `getVideoJobByCacheKey`, `createVideoJob`, `updateVideoJob`, `listVideoJobsForDocument`, `deleteVideoJob`) and startup `recoverInterruptedVideoJobs()` (marks stale `'queued'`/`'planning'` rows `'failed'` with retry message).
+  - Indexed completed storyboards (`title`, `summary`, beat titles, callouts, and narrations) into `search_index` (`kind: 'explanation'`) and preserved them when adding text/image explanations to the same highlight.
+  - Added `hasVideo` to `RecentHighlightSummary` and a subtle `Film` badge in `LibraryView`.
+- **Async Video Job Service (`server/video.ts`, `server/explain.ts`, `server.ts`)**:
+  - Pure whitespace-normalized SHA-256 `buildVideoCacheKey()`.
+  - Uses `TEXT_MODEL` (`gemini-3.5-flash-lite`) with `responseMimeType: 'application/json'`, strict Zod validation with one automatic retry on malformed JSON/schema errors, curve coordinate clamping to `[0, 100]`, duration normalization, and `extractFriendlyAiError`.
+  - Added rate-limited, UUID-validated endpoints: `POST /api/explain/video` (`200 cached: true` on cache hit, `200` idempotently on in-flight duplicate, `202` async worker tracked in `activeControllers`), `GET /api/explain/video/:jobId`, `DELETE /api/explain/video/:jobId` (abort + mark `'cancelled'`), and `GET /api/documents/:id/video-jobs`.
+  - Rejects `track: 'cinematic'` cleanly with HTTP `400` (no dead Veo stubs; `ALLOWED_MODEL_RE` unchanged).
+- **Interactive Track A Player (`src/components/VideoExplainerPlayer.tsx`)**:
+  - Animated `<svg>` templates for `flow`, `cycle`, `comparison`, `timeline`, and `curve` respecting `prefers-reduced-motion` and Light/Sepia/Dark theme tokens with `#FAE125` accent.
+  - Controls: **Play/Pause**, **Prev/Next beat**, interactive proportional **beat scrubber**, playback speed (**`1x` | `1.25x` | `1.5x`**), optional **Voiceover toggle** via `window.speechSynthesis` (hidden if unsupported; cancels on pause/close/unmount/beat change), **Expand lightbox** (portaled to `document.body` to escape drawer stacking contexts), and **Download JSON**.
+  - Synced clickable beat transcript highlighting the active beat.
+- **UI integration (`SelectionPopover.tsx`, `ExplanationDrawer.tsx`, `usePassageCompanion.ts`, `ShortcutsModal.tsx`, `App.tsx`, `TextReader.tsx`, `PdfReader.tsx`, `EpubReader.tsx`)**:
+  - Added **Video** button (`W` shortcut) to `SelectionPopover` and `W` to `ShortcutsModal`.
+  - Extended `ExplanationDrawer` tabs to `Text | Visual | Q&A | Video` (dot when ready, pulse dot while generating) and extended hash tab parsing in `App.tsx` to include `'video'`.
+  - Added non-blocking `1200ms` polling while `queued | planning`, Cancel/Retry/Regenerate controls, and a subtle floating background job pill when the drawer is closed.
+
+### Fixed
+- Portaled the expanded video player lightbox to `document.body` so reader `<article>` text never overlaps it inside the drawer's `<motion.aside>` transform stacking context.
+
 ## [0.2.0] - 2026-12-28
 
 Wave 2 adds whole-book & notes FTS5 search (`Ctrl+K` / `⌘K`), portable `.zip` study-pack export, and on-demand scanned PDF OCR powered by `gemini-3.5-flash-lite` — with zero new heavyweight dependencies.

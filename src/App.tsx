@@ -61,7 +61,9 @@ function parseHashRoute(): ParsedHashRoute {
     }
   }
   const tab: CompanionTab | null =
-    rawTab === 'qa' || rawTab === 'visual' || rawTab === 'text' ? rawTab : null;
+    rawTab === 'qa' || rawTab === 'visual' || rawTab === 'text' || rawTab === 'video'
+      ? rawTab
+      : null;
   return {
     docId: docId && uuidRe.test(docId) ? docId : null,
     highlightId: highlightId && uuidRe.test(highlightId) ? highlightId : null,

@@ -160,6 +160,7 @@ describe('server/storage + server/db', () => {
       snippet: 'Paragraph text',
       hasText: true,
       hasImage: false,
+      hasVideo: false,
     });
 
     const deleted = db.deleteDocument(id);
@@ -178,7 +179,7 @@ describe('server/storage + server/db', () => {
 
   it('tracks PRAGMA user_version and migrates legacy databases idempotently to SCHEMA_VERSION', () => {
     expect(db.getSchemaVersion()).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(3);
+    expect(SCHEMA_VERSION).toBe(4);
 
     const legacyPath = path.join(tempDir, 'legacy.sqlite');
     const legacy = new DatabaseSync(legacyPath);

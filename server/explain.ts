@@ -30,7 +30,7 @@ import type { StorageService } from './storage.ts';
 export const TEXT_PROMPT_VERSION = 'v1';
 export const IMAGE_PROMPT_VERSION = 'v1';
 
-const locatorSchema = z.object({
+export const locatorSchema = z.object({
   section: z.number().int().min(0).max(1_000_000),
   exact: z.string().trim().min(MIN_SELECTION_CHARS).max(MAX_SELECTION_CHARS),
   prefix: z.string().max(MAX_LOCATOR_AFFIX_CHARS),
@@ -201,7 +201,7 @@ function buildFollowUpPrompt(params: {
     .join('\n');
 }
 
-function parseJsonObject(raw: string): unknown {
+export function parseJsonObject(raw: string): unknown {
   const trimmed = raw.trim();
   const unfenced = trimmed
     .replace(/^```(?:json)?\s*/i, '')
@@ -224,7 +224,7 @@ function sendSseEvent(res: Response, event: string, data: unknown): void {
   res.write(`data: ${JSON.stringify(data)}\n\n`);
 }
 
-function ensureHighlight(
+export function ensureHighlight(
   db: DatabaseService,
   documentId: string,
   locator: TextLocator,
