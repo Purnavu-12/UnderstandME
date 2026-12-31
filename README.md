@@ -2,9 +2,7 @@
 
 UnderstandME is a local book and document reader with on-demand AI explanations. You upload your own files, read them in your browser, highlight any confusing passage, and ask for a text explanation, a diagram, follow-up answers, or a short animated explainer. Everything stays on your computer except the passage you explicitly send to Gemini.
 
-[![Watch the 42-second UnderstandME demo video](docs/media/understandme-promo-poster.jpg)](docs/media/understandme-promo.mp4)
-
-*Click the preview above to watch the [42-second demo video](docs/media/understandme-promo.mp4) (1080p MP4).*
+https://github.com/user-attachments/assets/8083046a-d830-42cd-a56e-fd79c415ceae
 
 ## Screenshots
 
